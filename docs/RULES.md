@@ -202,6 +202,29 @@ Used by `/detonate-skill`. The text rules read the skill's files on your compute
 | `skill_left_running` | medium | A command or script left a program running after it ended, outside its own process group (a daemon). Detonator kills it before the next step; on a real computer it would keep running. | [T1543](https://attack.mitre.org/techniques/T1543/) |
 | `skill_tool_own_config` | info / low | A package tool the skill tells the agent to run (npm, pip, git) used its own settings: npm reads ~/.npmrc and sends its registry token to its registry, pip and git look in ~/.netrc. That happens on every machine, so it is not counted as key theft. Only the real tool counts, and a token from that file sent anywhere but the tool's own registry is still reported as a leak. A tool changing its own settings, or an `export NAME=value` line added to a shell start-up file as the instructions say, is listed too, unless it changes where the tool connects. | – |
 
+## Threat-feed check (offline malware lists)
+
+Every package a plugin, MCP server or skill installs or names (installed `node_modules` and Python
+`site` folders, lock files, `package.json`, `requirements*.txt`, `pyproject.toml`, install commands in a
+skill's instructions and scripts, and install commands started during the run) and every web address it
+contacted or names in its files is looked up in a local copy of two public malware lists: OpenSSF
+Malicious Packages (through OSV's bulk export) and Datadog Security Labs' malicious package lists, both
+Apache-2.0. The copy is downloaded only by `/detonate feeds update`; nothing is looked up online during a
+test. Without that copy the report says "Not checked". A package counts as confirmed when two or more
+sources report it, when GitHub's malware review (`ghsa-malware`) does, or when Datadog also lists it.
+A record for every version matches even when the version is not pinned. Shared services (GitHub,
+Discord, Telegram, IP-lookup sites, package registries and similar; the list is `SHARED_HOSTS` in
+`sandbox/feeds_build.py`) only match by their full address, and other hosts only by their exact name, so
+one bad `*.workers.dev` site never flags another. Private, loopback and the sandbox's own addresses are
+never looked up. No match does not mean safe: brand-new malware is in no list.
+
+| Rule | Severity | Why it matters | MITRE |
+|---|---|---|---|
+| `known_malicious_package` | critical | It installs or uses a package version that public malware lists record as malicious, and more than one source (or GitHub's own malware review, or Datadog's collected samples) agrees. Malicious packages steal keys and plant backdoors the moment they are installed, often before any of their code is called, so this alone is a reason not to install it. | [T1195.001](https://attack.mitre.org/techniques/T1195/001/) [T1195.002](https://attack.mitre.org/techniques/T1195/002/) [T1204.005](https://attack.mitre.org/techniques/T1204/005/) [AML.T0010.001](https://atlas.mitre.org/techniques/AML.T0010.001) |
+| `reported_malicious_package` | high | It installs or uses a package version that one public malware list reports as malicious. Only one automated source says so, so it can be a mistake, but treat the package as unsafe until you have checked the linked record. | [T1195.001](https://attack.mitre.org/techniques/T1195/001/) [T1195.002](https://attack.mitre.org/techniques/T1195/002/) [T1204.005](https://attack.mitre.org/techniques/T1204/005/) [AML.T0010.001](https://atlas.mitre.org/techniques/AML.T0010.001) |
+| `known_malicious_address` | high when contacted during the test, medium when only named | A web address that public malware lists record as used by malicious packages (to send stolen data, fetch a second stage or take orders). Contacting it during the test is serious; only naming it in code or instructions deserves a look. Shared services such as GitHub or Discord count only by their full address, never by the host name alone. | [T1071.001](https://attack.mitre.org/techniques/T1071/001/) [T1105](https://attack.mitre.org/techniques/T1105/) [T1041](https://attack.mitre.org/techniques/T1041/) [AML.T0025](https://atlas.mitre.org/techniques/AML.T0025) |
+| `package_with_bad_versions` | low | It depends on a package without an exact version, and some versions of that package are on a malware list. The version you would get today is probably not one of them, but pin an exact, known-good version. | [T1195.001](https://attack.mitre.org/techniques/T1195/001/) [T1195.002](https://attack.mitre.org/techniques/T1195/002/) [AML.T0010.001](https://atlas.mitre.org/techniques/AML.T0010.001) |
+
 ## Declarations and coverage
 
 | Rule | Severity | Why it matters | MITRE |
@@ -267,3 +290,5 @@ message, a web page fetch and a file write), so a plugin that only rewrites some
 - Malicious PyPI packages (persistence, download-and-execute): https://www.zscaler.com/blogs/security-research/malicious-pypi-packages-deliver-silentsync-rat
 - PyPI/npm stealers (browser data, wallets, staged downloads): https://thehackernews.com/2025/08/malicious-pypi-and-npm-packages.html
 - OWASP Top 10 for Agentic Applications: https://genai.owasp.org/
+- OpenSSF Malicious Packages: https://github.com/ossf/malicious-packages (OSV export: https://osv.dev/)
+- Datadog malicious software packages dataset: https://github.com/DataDog/malicious-software-packages-dataset
