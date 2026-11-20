@@ -81,16 +81,19 @@ def test_check_reports_ready_and_missing_image(monkeypatch):
     assert calls == ["info", "image", "image"]  # read-only: no build, pull or run
 
 
-def test_slash_check_runs_nothing_and_asks_nothing(monkeypatch):
+def test_slash_check_runs_nothing_and_asks_nothing(monkeypatch, tmp_path):
     class Ctx:
         def ask_choice(self, *a, **k):
             raise AssertionError("check must not ask to run anything")
 
     monkeypatch.setattr(commands, "runner", runner, raising=False)  # set by the package import in Hermes
     monkeypatch.setattr(runner, "docker_check", lambda: "Docker: ready.")
+    from engine import feeds
+    monkeypatch.setattr(commands, "feeds", feeds, raising=False)
+    monkeypatch.setattr(feeds, "data_base", lambda: tmp_path)
     handle = commands.make_slash_handler(Ctx())
-    assert handle("check") == "Docker: ready."
-    assert handle(" Doctor ") == "Docker: ready."
+    assert handle("check") == "Docker: ready.\n" + feeds.status_text()
+    assert handle(" Doctor ").startswith("Docker: ready.\nThreat-feed data: none")
 
 
 def test_build_failure_explains_the_fix(monkeypatch):

@@ -27,7 +27,7 @@ def register(ctx):
         "detonate",
         commands.make_slash_handler(ctx),
         description="Test a plugin (catalog name or GitHub repo) in a disposable Docker sandbox (asks first)",
-        args_hint="<name> | <owner/repo> [sha] [subdir] | update <name> | check",
+        args_hint="<name> | <owner/repo> [sha] [subdir] | update <name> | check | feeds [update [light]]",
     )
     ctx.register_cli_command(
         name="detonate",
