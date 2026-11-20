@@ -196,8 +196,9 @@ def test_addresses_contacted_named_and_guards(built):
         ("host", "discord.com", "contacted"),
         ("host", "other-one.detonator-fake.workers.dev", "contacted"),                     # no parent matching
         ("host", "sub.c2.detonator-fake.example", "contacted"),
-        ("ip", "10.1.2.3", "contacted"), ("ip", "127.0.0.1", "contacted")]), built)
-    assert summary["addresses_checked"] == 9
+        ("ip", "10.1.2.3", "contacted"), ("ip", "127.0.0.1", "contacted"),
+        ("url", "https://c2.detonator-fake.example/x", "named")]), built)      # also contacted: one finding
+    assert summary["addresses_checked"] == 10
     sev = {f.title: f.severity for f in found}
     assert sev == {"Contacted c2.detonator-fake.example, an address on a malware list": "high",
                    "Names raw.githubusercontent.com/…, an address on a malware list, in its files": "medium"}

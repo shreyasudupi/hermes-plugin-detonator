@@ -591,8 +591,11 @@ def findings_for(packages: list, addresses: list) -> list:
         line = _where_line(it, row)
         if line not in g.evidence and len(g.evidence) < 8:
             g.evidence.append(line)
+    reached = {key for it, key, _ids in addresses if it.get("how") == "contacted"}
     for it, key, ids in addresses:
         contacted = it.get("how") == "contacted"
+        if not contacted and key in reached:
+            continue    # already reported as contacted
         shown = rules._safe_name(key.split(":", 1)[1].split("/", 1)[0], 80) + ("/…" if key.startswith("url:")
                                                                                 and "/" in key else "")
         title = (f"Contacted {shown}, an address on a malware list" if contacted else
