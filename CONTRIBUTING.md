@@ -78,6 +78,7 @@ Run `hermes gateway stop` again after every code change, or Hermes keeps running
 | `engine/rules.py` | Turns those events into findings and a verdict. No model involved |
 | `engine/static.py` | Reads the plugin's source without running it (the dormant-code check) |
 | `engine/report.py`, `engine/diff.py` | The report, and the two-version comparison |
+| `engine/feeds.py`, `engine/indicators.py`, `sandbox/feeds_build.py` | The threat-feed check: the local malware index, what a test collects (packages, addresses), and the script that builds the index. Its tests (`tests/test_feeds*.py`, `tests/test_indicators.py`) make up tiny fake feeds, so they need no download |
 | `docs/RULES.md` | Every rule, why it matters, and its MITRE ATT&CK / ATLAS IDs |
 
 The flow is: **harness records events → rules turn events into findings → report explains them.**

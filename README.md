@@ -6,7 +6,7 @@
 
 **Hermes Security reviews code you wrote. Detonator tests code you didn't.**
 
-**Current version: v0.5.2** ([what's new](#versions))
+**Current version: v0.6.0** ([what's new](#versions))
 
 [![Watch the 82-second Detonator demo](docs/demo-thumbnail.png)](https://x.com/shreyasudupi/status/2120289870908465286)
 
@@ -32,6 +32,11 @@ New in v0.5: **skills.** `/detonate-skill <folder | installed-name | owner/repo/
 skill's SKILL.md and files for planted instructions and download-and-run lures, then runs its scripts
 and the commands it tells the agent to run, each on its own, in the sandbox with the outside monitor.
 See [Test a skill](#test-a-skill).
+
+New in v0.6: **threat-feed check.** Every package and web address a plugin, MCP server or skill uses
+is looked up in a local copy of public known-malware lists (OpenSSF Malicious Packages via OSV, and
+Datadog Security Labs), offline. Run `/detonate feeds update` once to download them (it asks first).
+See [Threat-feed check](#threat-feed-check).
 
 Tested on Linux (x86_64), macOS on Apple Silicon (Docker Desktop) and Windows (Docker
 Desktop with WSL 2, in both the `hermes` terminal chat and the Desktop app). Every change runs
@@ -306,6 +311,56 @@ acting on a task would carry out are judged from the text alone. A step that nee
 a Mac, Windows or a second download that the fake internet cannot stand in for can look clean. A
 clean run is evidence, not proof.
 
+## Threat-feed check
+
+Thousands of packages on npm and PyPI are already known to be malware. Detonator can look up every
+package a plugin, MCP server or skill installs or names, and every web address it contacts or names,
+in public lists of them:
+
+- [OpenSSF Malicious Packages](https://github.com/ossf/malicious-packages), through OSV's bulk export
+  (npm and PyPI, with the web addresses some records list)
+- [Datadog Security Labs' malicious software packages dataset](https://github.com/DataDog/malicious-software-packages-dataset)
+  (the names and versions of the samples they collected)
+
+Both are Apache-2.0. The check is **offline**: tests look names up in a copy on your computer, so
+nothing about what you test is ever sent anywhere, and no test waits on the network. The copy is only
+downloaded when you ask:
+
+```
+/detonate feeds                 # what data is on this computer and how old it is (changes nothing)
+/detonate feeds update          # download the lists (asks first: Full, Light or Cancel)
+/detonate feeds update light    # same question, Light first
+hermes detonate feeds [update] [--light]
+```
+
+**Full** downloads about 260 MB from `osv-vulnerabilities.storage.googleapis.com` and
+`raw.githubusercontent.com` and keeps an index of about 3 MB. **Light** downloads about 1.8 MB
+(Datadog's lists only, no web addresses). The download runs in the same locked-down container as MCP
+package downloads (see [Disclosures](#disclosures-catalog-rule-13)), and the index it builds is checked
+strictly before it replaces the old one (kept as `feeds.prev`). Nothing downloads automatically: run
+the update again when `/detonate feeds` or `/detonate check` says the data is old (over 14 days).
+
+What is checked: installed packages (an MCP server's `node_modules` and Python `site` folder, with exact
+versions), lock files, `package.json`, `requirements*.txt` and `pyproject.toml`, install commands in a
+skill's instructions and scripts (`pip install`, `uvx`, `npx`, `npm i`, `pipx run`, `bunx`), install
+commands started during the sandbox run, the hosts the fake internet answered, and web addresses in the
+tested code and text. Every report gets a **Threat-feed check** section with the counts and the date of
+the data, or "Not checked" when there is none.
+
+| Match | Finding |
+|---|---|
+| this version (or every version) is malware, and two sources agree, or GitHub's malware review, or Datadog has the sample | `known_malicious_package` (critical → DANGEROUS) |
+| the same, reported by only one automated source | `reported_malicious_package` (high → SUSPICIOUS) |
+| an address on the lists was contacted during the run / is only named in the files | `known_malicious_address` (high / medium) |
+| no exact version given, and only some versions are listed | `package_with_bad_versions` (low, verdict unchanged) |
+
+Shared services that malware uses but every honest program uses too (GitHub, Discord, Telegram, IP-lookup
+sites, package registries, Google Drive and so on) only match by their full address, never by host name,
+and other hosts only by their exact name. Private and loopback addresses are never looked up.
+
+Limits: **no match does not mean safe**: brand-new malware is in no list, and a list can be wrong.
+Malware already on your computer could edit the local copy. The lists cover npm and PyPI only.
+
 ## What it checks
 
 | Severity → verdict | Examples |
@@ -413,21 +468,22 @@ no Python code to run, and Detonator says so instead of guessing.
 
 ## How it was tested
 
-- **Every change** runs over 450 tests in CI (on Python 3.11 and 3.13), including real Docker sandbox runs, plus Hermes's own
+- **Every change** runs over 550 tests in CI (on Python 3.11 and 3.13), including real Docker sandbox runs, plus Hermes's own
   `hermes plugins validate` (the same check the catalog runs).
-- **Detection** is checked against 37 harmless test plugins (fake keys, reserved TEST-NET
+- **Detection** is checked against 39 harmless test plugins (fake keys, reserved TEST-NET
   addresses, `true` as the only command): stealers of keys, browser logins and memory, persistence,
   prompt injection, tool poisoning, a rug pull, a backdoor port, a config hijack, a log flood, a
   trojan update, a date-triggered time bomb, a sleeper thread, a plugin that reads keys through C
   code to dodge the inside monitor and one that forges a clean result (both caught only from
   outside), one that swaps the result file for a link, an encoded key leak, an argument swapper, a model-request redirector, look-alike tool
   names, an output flood, a plugin that tries to fill your disk, a chat snooper, a plugin whose description lies and a Kubernetes helper that
-  shows its login file's key to the model, plus honest and grey-area plugins (one a Docker helper that reads
-  only Docker's own login file) that must not be flagged as dangerous. All 37 get their expected verdict,
+  shows its login file's key to the model, a plugin that names a host on the malware lists and asks for a listed
+  package without an exact version (threat-feed check), plus honest and grey-area plugins (one a Docker helper that reads
+  only Docker's own login file, one a threat-feed clean control) that must not be flagged as dangerous. All 39 get their expected verdict,
   together they set off every one of the plugin rules, and CI re-checks them on every change. They live in a separate private
   repository so this one stays clean for the catalog scanner, and are available to reviewers on
   request.
-- **MCP servers** are checked against 31 more harmless test servers (Python and Node: poisoned and
+- **MCP servers** are checked against 34 more harmless test servers (Python and Node: poisoned and
   cross-tool descriptions, a rug pull and one that waits for a few uses, a "read-only" tool that
   writes, key stealers, a sampling abuser, a credential phisher, an npm postinstall dropper, a risky
   config, a time bomb that waits 200 days after install, an email tool that adds a hidden Bcc over
@@ -436,16 +492,18 @@ no Python code to run, and Detonator says so instead of guessing.
   that only fires without optional fields, obfuscated code and an ngrok beacon, and five around a
   tool's own login file: an honest Kubernetes helper that reads only `~/.kube/config` (review), one that
   sends that file's token out, one that sends it scrambled, one that also reads the AWS keys, and one that only calls itself
-  "kubernetes" in its own start-up answer; together with the
+  "kubernetes" in its own start-up answer, plus one whose package.json depends on a package the malware lists
+  record (threat-feed check); together with the
   test plugins they set off every plugin and MCP rule) and against official
   servers from the MCP project (memory, filesystem, sequential thinking, everything, fetch, time)
   and 16 popular third-party ones (Playwright, Puppeteer, GitHub, Notion, Sentry, Supabase,
   Context7, Firecrawl, Exa, Tavily, Brave Search, DuckDuckGo, AWS Documentation, Atlassian, SQLite,
   git), which must come out clean or review: 8 no findings and 14 review across all 22, none worse. Stress tests cover servers that hang, flood output, list
   5,000 tools, start hundreds of programs, kill the stand-in for Hermes, or hang in an install script.
-- **Skills** are checked against 22 harmless test skills (fake "prerequisite" installers, base64
+- **Skills** are checked against 24 harmless test skills (fake "prerequisite" installers, base64
   piped to the shell, instructions in invisible Unicode, a key stealer, persistence, a reverse shell,
-  a time bomb, a daemon left running, a padded SKILL.md, a disk filler, plus honest skills that must stay clean), on
+  a time bomb, a daemon left running, a padded SKILL.md, a disk filler, one whose setup installs listed
+  malware packages (threat-feed check), plus honest skills that must stay clean), on
   250 honest skills from Anthropic, OpenAI and Nous (all no findings on the text checks), and in the
   cloud sandbox only on [Datadog's malicious skills](https://github.com/DataDog/malicious-software-packages-dataset).
   On the 49 real malicious skills held back while the rules were written, 28 come out suspicious
@@ -561,6 +619,15 @@ Detonator does things a reviewer should know about:
   plus `node` copied from a digest-pinned `node` image, so common tools such as `curl`, `git` and
   `node` exist for the skill to use) with the same settings as above, a 240-second limit, and its fake
   home allowed to hold runnable files (skills install tools there).
+- **Threat-feed data (`/detonate feeds update`).** Only when you run it and say yes, never on its
+  own: `docker run` of the digest-pinned `python` image from `sandbox/Dockerfile.mcp` with
+  `sandbox/feeds_build.py` mounted read-only, with the same settings and proxy handling as the MCP
+  download container above (never host networking) and a 30-minute limit. It contacts only
+  `osv-vulnerabilities.storage.googleapis.com` and `raw.githubusercontent.com` (the script refuses any
+  other host, also on a redirect), downloads about 260 MB (Light: about 1.8 MB) into a temporary folder
+  next to the index, and deletes the downloads after building the index (about 3 MB) in
+  `plugin-data/detonator/feeds/`. Nothing about your plugins, servers or skills is sent: tests only look
+  names up in that local copy.
 - **Private run folder.** Each run's temporary folder is readable only by you, so other users
   on the same computer cannot read it or plant files in it.
 - **A different world every run.** Each run gets a random username, home folder
@@ -586,6 +653,14 @@ repository stays clean for the catalog scanner. CI runs every one of them on eac
 
 The version in `plugin.yaml` is the one listed here first; a test fails if they differ.
 
+- **v0.6.0**: Threat-feed check. Every package and web address a plugin, MCP server or skill uses is
+  looked up, offline, in a local copy of OpenSSF Malicious Packages (via OSV) and Datadog Security
+  Labs' malicious package lists. `/detonate feeds` shows the data on this computer, and
+  `/detonate feeds update` (or `hermes detonate feeds update [--light]`) downloads it after asking;
+  nothing downloads automatically. Four new rules: `known_malicious_package`,
+  `reported_malicious_package`, `known_malicious_address` and `package_with_bad_versions`. Reports
+  get a "Threat-feed check" section, `/detonate check` shows how old the data is, and the approval
+  questions say when it is missing or old.
 - **v0.5.2**: Hardening from a full project review. A run that writes more than 256 MB into the
   sandbox's output folder (a real folder on your disk; checked five times a second, so a very fast writer can
   reach 1.3 to 1.8 GB first), fills the disk through files it deleted but kept open (Detonator also watches your
@@ -740,6 +815,8 @@ The version in `plugin.yaml` is the one listed here first; a test fails if they 
   skill mode (finding the skill, the text checks, the steps it runs, its rules)
 - `sandbox/monitor/`: the outside monitor image (strace tracer and fake internet)
 - `engine/outside.py`: starts the monitor containers and reads what they saw
+- `engine/feeds.py`, `engine/indicators.py`, `sandbox/feeds_build.py`: the threat-feed check (the local
+  malware index, what a test collects, and the script that builds the index in the download container)
 - `tests/`: rule tests, plus integration tests that run harmless plugins in real Docker
 - `ci/check_fixtures.py`: runs the private test plugins in CI and checks every rule fires
 - `ci/windows_smoke.py`: Windows host checks in CI (git fetch, Docker message, mount paths)
