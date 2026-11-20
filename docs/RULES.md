@@ -212,7 +212,7 @@ Malicious Packages (through OSV's bulk export) and Datadog Security Labs' malici
 Apache-2.0. The copy is downloaded only by `/detonate feeds update`; nothing is looked up online during a
 test. Without that copy the report says "Not checked". A package counts as confirmed when two or more
 sources report it, when GitHub's malware review (`ghsa-malware`) does, or when Datadog also lists it.
-A record for every version matches even when the version is not pinned. Shared services (GitHub,
+A record for every version matches even when the version is not pinned. PyPI names are compared the way PyPI does; npm names exactly, capital letters included. A record for a name that is also a Node built-in module (`fs`, `http` and so on, which honest projects often list by mistake) is used only when it is confirmed. Shared services (GitHub,
 Discord, Telegram, IP-lookup sites, package registries and similar; the list is `SHARED_HOSTS` in
 `sandbox/feeds_build.py`) only match by their full address, and other hosts only by their exact name, so
 one bad `*.workers.dev` site never flags another. Private, loopback and the sandbox's own addresses are

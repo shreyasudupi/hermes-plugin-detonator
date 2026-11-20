@@ -240,6 +240,10 @@ def declared(folder: Path, out: Collected | None = None) -> Collected:
             data = _json(path, folder)
             if not isinstance(data, dict):
                 continue
+            if rel == "package.json" and isinstance(data.get("name"), str):
+                # The tested folder may itself be a copy of a published package (an unpacked download).
+                out.package("npm", data["name"], data.get("version") if isinstance(data.get("version"), str) else None,
+                            data.get("version"), "package.json (the folder's own package name)")
             for section in ("dependencies", "optionalDependencies", "peerDependencies", "devDependencies"):
                 deps = data.get(section)
                 if not isinstance(deps, dict):

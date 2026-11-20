@@ -172,3 +172,12 @@ def test_caps(monkeypatch):
     c.package("npm", "bad name with spaces", None, "", "x")
     c.package("npm", "../../etc", None, "", "x")
     assert len(c.packages) == 3
+
+
+def test_the_folders_own_package_name_is_collected(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps({"name": "detonator-fake-evil-pkg", "version": "1.0.0"}))
+    sub = tmp_path / "examples"
+    sub.mkdir()
+    (sub / "package.json").write_text(json.dumps({"name": "detonator-fake-nested", "version": "2.0.0"}))
+    got = {(p["name"], p["version"]) for p in indicators.declared(tmp_path).packages}
+    assert got == {("detonator-fake-evil-pkg", "1.0.0")}

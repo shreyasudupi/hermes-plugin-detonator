@@ -52,6 +52,12 @@ def make_feed_dir(tmp: pathlib.Path) -> pathlib.Path:
         _rec("MAL-2099-4", "npm", "detonator-fake-withdrawn", withdrawn=True),
         _rec("MAL-2099-5", "npm", "detonator-fake-worker", iocs={"domains": ["bad-one.detonator-fake.workers.dev"]}),
         _rec("MAL-2099-6", "npm", "Detonator-Fake-Upper"),
+        _rec("MAL-2099-7", "npm", "fs"),                                    # one automated report: dropped
+        _rec("MAL-2099-8", "npm", "http", sources=("ghsa-malware",)),       # confirmed: kept
+        {"id": "MAL-2099-9", "published": "2099-01-02T00:00:00Z", "credits": [{"name": "Fake Inspector"}],
+         "affected": [{"package": {"name": "detonator-fake-credited", "ecosystem": "npm"},
+                       "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}]}]}],
+         "database_specific": {"malicious-packages-origins": None}},
     ]
     pypi = [
         _rec("MAL-2099-10", "PyPI", "Detonator_Fake.Evil"),
@@ -171,8 +177,18 @@ def test_unknown_version_with_listed_versions_is_low_only(built):
 def test_pep503_and_npm_case(built):
     found, _ = feeds.check(_collected(("PyPI", "detonator-fake-evil", "9.9"), ("PyPI", "DETONATOR.FAKE_evil", None),
                                       ("npm", "detonator-fake-upper", "1.0.0")), built)
-    assert {f.rule for f in found} == {"known_malicious_package", "reported_malicious_package"}
-    assert any("detonator-fake-upper" in f.title for f in found)
+    # PyPI names compare per PEP 503; npm names exactly (capital letters make a different package).
+    assert {f.rule for f in found} == {"known_malicious_package"}
+    found, _ = feeds.check(_collected(("npm", "Detonator-Fake-Upper", "1.0.0")), built)
+    assert {f.rule for f in found} == {"reported_malicious_package"}
+
+
+def test_builtin_names_need_a_confirmed_record_and_credits_name_the_source(built):
+    rows = {r[1]: r for r in _rows(built)}
+    assert "fs" not in rows and rows["http"][7] is True
+    assert rows["detonator-fake-credited"][3] == ["fake-inspector"] and rows["detonator-fake-credited"][7] is False
+    found, _ = feeds.check(_collected(("npm", "fs", None), ("npm", "http", None)), built)
+    assert [f.rule for f in found] == ["known_malicious_package"] and "http" in found[0].title
 
 
 def test_range_compare():

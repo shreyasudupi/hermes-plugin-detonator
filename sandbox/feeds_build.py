@@ -81,6 +81,15 @@ SHARED_HOSTS = frozenset({
     "localhost", "example.com",
 })
 
+# Names of Node's built-in modules. On npm these names are empty placeholder packages, and many
+# honest projects list them as dependencies by mistake. A record for one of these names is kept
+# only when it is confirmed (a single automated report is not enough; `fs` and `http` are
+# listed that way today).
+NODE_BUILTINS = frozenset("""assert async_hooks buffer child_process cluster console constants crypto dgram
+diagnostics_channel dns domain events fs http http2 https inspector module net os path perf_hooks process
+punycode querystring readline repl stream string_decoder sys timers tls trace_events tty url util v8 vm wasi
+worker_threads zlib""".split())
+
 _ID_RE = re.compile(r"^MAL-\d{4}-\d{1,9}$")
 _MEMBER_RE = re.compile(r"^MAL-\d{4}-\d{1,9}\.json$")
 _SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,39}$")
@@ -101,8 +110,10 @@ def pep503(name: str) -> str:
 
 
 def name_key(ecosystem: str, name: str) -> str:
-    """How two package names are compared: PyPI per PEP 503, npm in lower case."""
-    return pep503(name) if ecosystem == "PyPI" else name.lower()
+    """How two package names are compared: PyPI per PEP 503; npm exactly as written. Old npm
+    names may differ only in capital letters and still be different packages (a record for
+    `Orchestrator` says nothing about the honest `orchestrator`)."""
+    return pep503(name) if ecosystem == "PyPI" else name
 
 
 def clean_name(value) -> str | None:
@@ -246,6 +257,15 @@ def _sources(record: dict) -> list:
         s = o.get("source") if isinstance(o, dict) else None
         if isinstance(s, str) and _SOURCE_RE.match(s.lower()):
             found.add(s.lower())
+    if not found:
+        # Older bulk imports name no origin; the record's credits still say who reported it.
+        credits = record.get("credits")
+        for c in credits if isinstance(credits, list) else []:
+            n = c.get("name") if isinstance(c, dict) else None
+            if isinstance(n, str):
+                slug = re.sub(r"[^a-z0-9]+", "-", n.lower().split(":")[0]).strip("-")
+                if _SOURCE_RE.match(slug):
+                    found.add(slug)
     return sorted(found)[:10]
 
 
@@ -387,6 +407,9 @@ def build(out_dir: str, files: dict, light: bool, urls: dict) -> dict:
                     key = name_key(eco, name)
                     in_dd = key in dd_keys[eco]
                     confirmed = len(sources) >= 2 or "ghsa-malware" in sources or in_dd
+                    if eco == "npm" and name in NODE_BUILTINS and not confirmed:
+                        stats["builtin_name"] = stats.get("builtin_name", 0) + 1
+                        continue
                     if in_dd and "datadog" not in sources:
                         sources = sources + ["datadog"]
                     seen[eco].add(key)
