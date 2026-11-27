@@ -7,9 +7,9 @@ description: >
   then reports what it actually did (key theft, network attempts, shell commands,
   persistence, tool poisoning) versus what it declares. Also tests MCP servers
   (/detonate-mcp) the same way, acting as Hermes, and skills (/detonate-skill): reads SKILL.md for
-  planted instructions and download-and-run lures, and runs its scripts and commands in the sandbox. Checks every
-  package and web address against public known-malware lists, offline (`/detonate feeds update` downloads them
-  once, after asking). Advisory only. Requires Docker; runs git and docker commands (see README).
+  planted instructions and download-and-run lures, and runs its scripts and commands in the sandbox. Checks the
+  packages and web addresses it finds against public malware lists, offline (`/detonate feeds update` downloads
+  them after asking; run it again when the data is old). Advisory only. Requires Docker; runs git and docker commands (see README).
 author: shreyasudupi
 license: MIT
 requires_hermes: ">=0.23.0"
