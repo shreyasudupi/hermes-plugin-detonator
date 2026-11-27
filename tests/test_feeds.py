@@ -293,8 +293,33 @@ def test_an_index_of_the_old_format_asks_for_an_update(built):
     st = feeds.status(built)
     assert not st["exists"] and "another version of Detonator" in st["problem"]
     assert "/detonate feeds update" in feeds.status_text(st)
+    note = feeds.approval_note()       # the approval question gives the real reason, not "no data"
+    assert "another version of Detonator" in note and "no threat-feed data" not in note
     found, summary = feeds.check(_collected(("npm", "detonator-fake-evil-pkg", None)), built)
     assert found == [] and not summary["checked"] and "another version" in summary["reason"]
+
+
+@pytest.mark.parametrize("url", [
+    "http://2130706433/a/b", "http://0x7f.1/a/b", "http://127.1/a/b", "http://0177.0.0.1/a/b",
+    "http://\uff11\uff12\uff17.0.0.1/a/b", "http://metadata/a/b", "http://box.corp/a/b", "http://box.test/a/b",
+    "http://box.invalid/a/b", "http://box.lan/a/b", "http://box.home.arpa/a/b", "http://box.local/a/b",
+    "http://localhost/a/b", "http://[::1]/a/b", "http://a.123/a/b"])
+def test_odd_host_spellings_never_become_keys(url):
+    b = feeds._builder()
+    host = b.url_parts(url)[0]
+    assert b.url_key(url) is None and b.address_keys(url, "urls") == [], url
+    assert b.host_key(host) is None and b.public_host(host) is None, host
+    assert feeds.address_keys({"kind": "url", "value": url}) == []
+    assert feeds.address_keys({"kind": "host", "value": host}) == []
+
+
+def test_standard_hosts_still_become_keys():
+    b = feeds._builder()
+    assert b.url_key("http://C2.Detonator-Fake.Example/x") == "url:c2.detonator-fake.example/x"
+    assert b.url_key("http://8.8.8.8/a") == "url:8.8.8.8/a" and "ip:8.8.8.8" in b.address_keys("http://8.8.8.8/a", "urls")
+    assert b.url_key("http://[2001:4860::8888]/a") == "url:2001:4860::8888/a"
+    assert b.host_key("xn--detonator-fake.xn--p1ai") == "host:xn--detonator-fake.xn--p1ai"
+    assert b.host_key("api.keyval.org") is None        # a shared key-value service
 
 
 def test_shared_hosts_and_private_ips_never_become_keys():
@@ -512,7 +537,7 @@ def test_no_data_path(base):
     assert ev["verdict"] == "NO_FINDINGS" and ev["feeds"]["checked"] is False
     text = report.render("x", ev)
     assert feeds.NO_DATA in text and feeds.LIMIT_SENTENCE in text and "## Threat-feed check" in text
-    assert "no malware-list data" in feeds.approval_note()
+    assert "skipped: no threat-feed data on this computer" in feeds.approval_note()
     assert feeds.collect(base, "plugin") is None
 
 
@@ -558,7 +583,7 @@ def test_rules_are_registered_with_mitre():
     for name in ("known_malicious_package", "reported_malicious_package"):
         assert rules.RULES[name].attack == ("T1195.001", "T1204.005")
         assert rules.RULES[name].atlas == ("AML.T0010.001",)
-    assert rules.RULES["package_with_bad_versions"].attack == ("T1195.001",)
-    assert rules.RULES["package_with_bad_versions"].atlas == ("AML.T0010.001",)
+    # Unpinned with some listed versions: no listed version is known to be in use, so no technique.
+    assert rules.RULES["package_with_bad_versions"].attack == () and rules.RULES["package_with_bad_versions"].atlas == ()
     # An address may only be named in a file, or only looked up: no technique holds for every case.
     assert rules.RULES["known_malicious_address"].attack == () and rules.RULES["known_malicious_address"].atlas == ()

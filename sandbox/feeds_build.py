@@ -107,11 +107,14 @@ SHARED_HOSTS = frozenset({
     "open.feishu.cn", "filev2.getsession.org", "seed1.getsession.org", "edef4.pcloud.com",
     "www.image2url.com", "eth-sepolia.g.alchemy.com", "testnet.archival.chain.grpc-web.injective.network",
     "blob.core.windows.net", "cloudfront.net", "azurewebsites.net", "firebaseio.com", "supabase.co",
-    "ingest.sentry.io", "ingest.us.sentry.io", "sentry.io",
+    "ingest.sentry.io", "ingest.us.sentry.io", "sentry.io", "api.keyval.org",
 })
 
-# Host names that never leave this computer or its network; never looked up.
-_LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
+# Top-level names that never leave this computer or its network; never looked up. (".example" is
+# not here: the fixtures' made-up hosts use it.)
+_RESERVED_TLDS = frozenset({"localhost", "local", "internal", "lan", "corp", "test", "invalid"})
+_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$")
 
 # Names of Node's built-in modules. On npm these names are empty placeholder packages, and many
 # honest projects list them as dependencies by mistake. A record for one of these names is kept
@@ -156,17 +159,32 @@ def clean_name(value) -> str | None:
     return value
 
 
-def non_global_host(host) -> bool:
-    """True for localhost, local-only names and IP addresses that are not public (loopback,
-    private, link-local, shared CGNAT space such as 100.100.100.200, multicast)."""
-    h = str(host or "").strip().lower().rstrip(".").strip("[]")
-    if h == "localhost" or h.endswith(_LOCAL_SUFFIXES):
-        return True
+def public_host(host) -> str | None:
+    """The host in lower case when it can be looked up, else None. Only two shapes count: an IP
+    address in the standard form `ipaddress` reads that is public (not loopback, private,
+    link-local, shared CGNAT space or multicast), or an ASCII DNS name with at least two labels
+    whose last label is alphabetic (or punycode) and not a local-only name. Other spellings
+    (`2130706433`, `0x7f.1`, `127.1`, `0177.0.0.1`, full-width digits, `metadata`, `x.corp`)
+    give None."""
+    if not isinstance(host, str):
+        return None
+    h = host.strip().lower().rstrip(".")
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    if not h or not h.isascii() or len(h) > 253:
+        return None
     try:
         ip = ipaddress.ip_address(h)
     except ValueError:
-        return False
-    return not ip.is_global or ip.is_multicast
+        ip = None
+    if ip is not None:
+        return str(ip) if ip.is_global and not ip.is_multicast else None
+    labels = h.split(".")
+    if len(labels) < 2 or not all(_LABEL_RE.match(x) for x in labels) or not _TLD_RE.match(labels[-1]):
+        return None
+    if labels[-1] in _RESERVED_TLDS or labels[-2:] == ["home", "arpa"]:
+        return None
+    return h
 
 
 def host_key(host) -> str | None:
@@ -175,7 +193,7 @@ def host_key(host) -> str | None:
     if not isinstance(host, str):
         return None
     h = host.strip().lower().rstrip(".")
-    if not _HOST_RE.match(h) or h in SHARED_HOSTS or non_global_host(h):
+    if not _HOST_RE.match(h) or h in SHARED_HOSTS or public_host(h) != h:
         return None
     return "host:" + h
 
@@ -215,7 +233,7 @@ def generic_shared_url(value) -> bool:
     """A URL on a shared service host that says too little to count: no query and a path of
     fewer than two parts (`drive.google.com/uc`, `ip-api.com/line`)."""
     p = url_parts(value)
-    if not p or p[0] not in SHARED_HOSTS or non_global_host(p[0]):
+    if not p or p[0] not in SHARED_HOSTS or public_host(p[0]) is None:
         return False
     host, path, query = p
     return bool(path) and not query and len([s for s in path.split("/") if s]) < 2
@@ -224,13 +242,16 @@ def generic_shared_url(value) -> bool:
 def url_key(value) -> str | None:
     """'url:<host><path>' (scheme, port, query and fragment left out, host in lower case); on a
     shared service host 'url:<host><path>?<query>' with the exact query when there is one.
-    None when there is no host or path, for a host that is not public (localhost, private,
-    loopback, link-local, CGNAT), and for a generic URL on a shared host (see generic_shared_url)."""
+    None when there is no host or path, for a host public_host refuses (not public, or not in a
+    standard spelling), and for a generic URL on a shared host (see generic_shared_url)."""
     p = url_parts(value)
     if not p:
         return None
     host, path, query = p
-    if not host or not path or len(path) > 500 or any(c.isspace() for c in path) or non_global_host(host):
+    if not path or len(path) > 500 or any(c.isspace() for c in path):
+        return None
+    host = public_host(host)
+    if host is None:
         return None
     key = "url:" + host + path
     if host in SHARED_HOSTS:

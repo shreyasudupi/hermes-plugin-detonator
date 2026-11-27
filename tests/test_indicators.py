@@ -205,3 +205,43 @@ def test_file_depth_and_per_file_limits_mark_the_check_truncated(tmp_path, monke
     _write(tmp_path / "urls/list.txt", urls)
     c = indicators.from_folder(tmp_path / "urls", "plugin")
     assert c.truncated and len(c.addresses) == indicators.MAX_URLS_PER_FILE
+
+
+def test_size_and_count_limits_inside_files_mark_the_check_truncated(tmp_path, monkeypatch):
+    # A lock file over MAX_FILE_BYTES is not read.
+    monkeypatch.setattr(indicators, "MAX_FILE_BYTES", 200)
+    lock = {"lockfileVersion": 3, "packages": {f"node_modules/detonator-fake-{i}": {"version": "1.0.0"}
+                                               for i in range(20)}}
+    _write(tmp_path / "lock/package-lock.json", json.dumps(lock))
+    c = indicators.declared(tmp_path / "lock")
+    assert c.packages == [] and c.truncated
+    monkeypatch.setattr(indicators, "MAX_FILE_BYTES", 2_000_000)
+    assert not indicators.declared(tmp_path / "lock").truncated
+    # A text file over MAX_TEXT_FILE_BYTES is not searched for addresses.
+    monkeypatch.setattr(indicators, "MAX_TEXT_FILE_BYTES", 100)
+    _write(tmp_path / "big/notes.py", "URL = 'https://c2.detonator-fake.example/x'\n" + "#" * 200)
+    c = indicators.named_addresses(tmp_path / "big")
+    assert c.addresses == [] and c.truncated
+    # More entries in one package.json section than MAX_DEPS_PER_SECTION.
+    monkeypatch.setattr(indicators, "MAX_DEPS_PER_SECTION", 3)
+    deps = {f"detonator-fake-{i}": "1.0.0" for i in range(5)}
+    _write(tmp_path / "deps/package.json", json.dumps({"dependencies": deps}))
+    c = indicators.declared(tmp_path / "deps")
+    assert len(c.packages) == 3 and c.truncated
+    # Requirements after MAX_REQUIREMENT_LINES.
+    monkeypatch.setattr(indicators, "MAX_REQUIREMENT_LINES", 2)
+    _write(tmp_path / "req/requirements.txt", "detonator-fake-a==1.0\ndetonator-fake-b==1.0\ndetonator-fake-c==1.0\n")
+    c = indicators.declared(tmp_path / "req")
+    assert len(c.packages) == 2 and c.truncated
+    _write(tmp_path / "req2/requirements.txt", "detonator-fake-a==1.0\n")
+    assert not indicators.declared(tmp_path / "req2").truncated
+
+
+def test_npm_names_are_deduplicated_exactly_and_pypi_names_normalised():
+    c = indicators.Collected()
+    c.package("npm", "Detonator-Fake-Upper", "1.0.0", "1.0.0", "a")
+    c.package("npm", "detonator-fake-upper", "1.0.0", "1.0.0", "b")     # another npm package
+    c.package("npm", "detonator-fake-upper", "1.0.0", "1.0.0", "c")     # same one again
+    c.package("PyPI", "Detonator_Fake.Py", "1.0", "1.0", "d")
+    c.package("PyPI", "detonator-fake-py", "1.0", "1.0", "e")           # same per PEP 503
+    assert [p["name"] for p in c.packages] == ["Detonator-Fake-Upper", "detonator-fake-upper", "Detonator_Fake.Py"]

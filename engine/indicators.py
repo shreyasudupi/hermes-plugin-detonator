@@ -28,6 +28,9 @@ MAX_PACKAGES = 5000
 MAX_ADDRESSES = 2000
 MAX_FILES = 2000            # files looked at while walking a folder
 MAX_FILE_BYTES = 2_000_000
+MAX_TEXT_FILE_BYTES = 1_000_000   # one file searched for web addresses
+MAX_DEPS_PER_SECTION = 2000       # entries read from one package.json section
+MAX_REQUIREMENT_LINES = 5000      # lines read from one requirements file
 MAX_TEXT_BYTES = 30_000_000  # text searched for addresses, per test
 MAX_DEPTH = 8
 MAX_URLS_PER_FILE = 400   # also 400 host names and 200 IP addresses per file
@@ -61,7 +64,8 @@ class Collected:
         version = str(version).strip() if version else None
         if version and not (EXACT_NPM if ecosystem == "npm" else EXACT_PYPI).match(version):
             version = None
-        key = (ecosystem, name.lower(), version)
+        # npm names are exact (capital letters make another package); PyPI names per PEP 503.
+        key = (ecosystem, name if ecosystem == "npm" else re.sub(r"[-_.]+", "-", name).lower(), version)
         if key in self._pkeys:
             return
         if len(self.packages) >= MAX_PACKAGES:
@@ -118,15 +122,21 @@ def _walk(folder: Path, skip=SKIP_DIRS, out: "Collected | None" = None):
             yield Path(dirpath) / name, (rel_dir / name).as_posix()
 
 
-def _read(path: Path, folder: Path, limit: int = MAX_FILE_BYTES) -> str | None:
+def _read(path: Path, folder: Path, limit: int | None = None, out: "Collected | None" = None) -> str | None:
+    """The file's text, or None. A file over `limit` (MAX_FILE_BYTES) is not read and, with `out`,
+    marks it truncated."""
+    limit = MAX_FILE_BYTES if limit is None else limit
     try:
+        if out is not None and os.lstat(path).st_size > limit:
+            out.truncated = True
+            return None
         return runner.read_plain_file(path, limit, inside=folder)
     except (OSError, ValueError):
         return None
 
 
-def _json(path: Path, folder: Path):
-    data = _read(path, folder)
+def _json(path: Path, folder: Path, out: "Collected | None" = None):
+    data = _read(path, folder, out=out)
     if data is None:
         return None
     try:
@@ -156,7 +166,7 @@ def installed(folder: Path, out: Collected | None = None) -> Collected:
             up = pkg.parent
             if not (up.name == "node_modules" or (up.name.startswith("@") and up.parent.name == "node_modules")):
                 continue    # a package's own package.json sits right under node_modules (or a @scope)
-            meta = _json(pkg / "package.json", folder)
+            meta = _json(pkg / "package.json", folder, out)
             if isinstance(meta, dict):
                 out.package("npm", meta.get("name"), meta.get("version"), meta.get("version"),
                             (pkg / "package.json").relative_to(folder).as_posix())
@@ -238,12 +248,12 @@ def declared(folder: Path, out: Collected | None = None) -> Collected:
     for path, rel in _walk(folder, out=out):
         name = path.name.lower()
         if name in ("package-lock.json", "npm-shrinkwrap.json"):
-            data = _json(path, folder)
+            data = _json(path, folder, out)
             for pkg, version in _lock_entries(data):
                 if isinstance(pkg, str):
                     out.package("npm", pkg, version if isinstance(version, str) else None, version, rel)
         elif name == "package.json":
-            data = _json(path, folder)
+            data = _json(path, folder, out)
             if not isinstance(data, dict):
                 continue
             if rel == "package.json" and isinstance(data.get("name"), str):
@@ -254,13 +264,18 @@ def declared(folder: Path, out: Collected | None = None) -> Collected:
                 deps = data.get(section)
                 if not isinstance(deps, dict):
                     continue
-                for pkg, spec in list(deps.items())[:2000]:
+                if len(deps) > MAX_DEPS_PER_SECTION:
+                    out.truncated = True
+                for pkg, spec in list(deps.items())[:MAX_DEPS_PER_SECTION]:
                     parsed = _npm_spec(spec)
                     if parsed:
                         out.package("npm", parsed[0] or pkg, parsed[1], parsed[2], f"{rel} ({section})")
         elif name.startswith("requirements") and name.endswith((".txt", ".in")):
-            body = _read(path, folder) or ""
-            for line in body.splitlines()[:5000]:
+            body = _read(path, folder, out=out) or ""
+            lines = body.splitlines()
+            if len(lines) > MAX_REQUIREMENT_LINES:
+                out.truncated = True
+            for line in lines[:MAX_REQUIREMENT_LINES]:
                 line = line.split(" #", 1)[0].split("\t#", 1)[0].strip()
                 if line.startswith(("-r", "-c", "--")):
                     continue
@@ -268,7 +283,7 @@ def declared(folder: Path, out: Collected | None = None) -> Collected:
                 if req:
                     out.package("PyPI", req[0], req[1], req[2], rel)
         elif name == "pyproject.toml":
-            for req in _pyproject_requirements(_read(path, folder) or ""):
+            for req in _pyproject_requirements(_read(path, folder, out=out) or ""):
                 parsed = parse_requirement(req)
                 if parsed:
                     out.package("PyPI", parsed[0], parsed[1], parsed[2], rel)
@@ -462,7 +477,7 @@ def named_addresses(folder: Path, out: Collected | None = None, where_prefix: st
     for path, rel in _walk(folder, out=out):
         if path.suffix.lower() not in CODE_SUFFIXES and path.name != text.SKILL_FILE and path.suffix:
             continue
-        body = _read(path, folder, 1_000_000)
+        body = _read(path, folder, MAX_TEXT_FILE_BYTES, out)
         if not body:
             continue
         budget -= len(body)

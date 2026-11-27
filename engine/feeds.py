@@ -343,8 +343,8 @@ def approval_note() -> str:
     except Exception:
         return ""
     if not st.get("exists"):
-        return (" The threat-feed check will be skipped: there is no malware-list data on this computer "
-                "(/detonate feeds update adds it).")
+        problem = str(st.get("problem") or "no threat-feed data on this computer")[:300]
+        return f" The threat-feed check will be skipped: {problem} (/detonate feeds update adds it)."
     if st.get("old"):
         return (f" The malware-list data is {st['age_days']} days old (/detonate feeds update refreshes it).")
     return ""

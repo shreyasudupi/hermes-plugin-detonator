@@ -346,11 +346,14 @@ with exact versions), npm lock files (`package-lock.json` and `npm-shrinkwrap.js
 `pnpm-lock.yaml`, `poetry.lock` and `uv.lock` are not read), `package.json`, `requirements*.txt` and
 `pyproject.toml`, install commands in a skill's instructions and scripts (`pip install`, `uvx`, `npx`,
 `npm i`, `pipx run`, `bunx`), install commands started during the sandbox run, the hosts the fake
-internet answered (a DNS lookup counts), and web addresses written in the tested code and text. For a
-plugin that means the packages its own files declare: Detonator does not install a plugin's
-dependencies. Limits: at most 5,000 packages and 2,000 addresses per test, 2,000 files per folder read,
-folders at most 8 levels deep, and 400 web addresses per file; when a limit is reached the report says
-not everything was checked. The reports of `/detonate`, `/detonate-mcp` and `/detonate-skill` (and the
+internet answered (a DNS lookup counts), and web addresses written in the tested code and text (a
+`http://` or `https://` address, an IPv4 address, or a bare host name only when it ends in one of the
+common endings Detonator knows, such as `.com`, `.net`, `.org`, `.io` or `.dev`; IPv6 addresses written
+in files are not collected). For a plugin that means the packages its own files declare: Detonator does
+not install a plugin's dependencies. Limits: at most 5,000 packages and 2,000 addresses per test, 2,000
+files per folder read, folders at most 8 levels deep, files up to 2 MB (1 MB for files searched for web
+addresses), 2,000 entries per `package.json` section, 5,000 lines per requirements file, and 400 web
+addresses per file; when a limit is reached the report says not everything was checked. The reports of `/detonate`, `/detonate-mcp` and `/detonate-skill` (and the
 `hermes` commands) get a **Threat-feed check** section with the counts and the date of the data, or
 "Not checked" when there is none; the two-commit comparison report does not.
 
@@ -366,8 +369,14 @@ sites, package registries, Google Drive, file hosts, request bins, tunnels and s
 and path, with the exact query when the listed address has one, never by host name; a listed address
 there with no query and a one-part path (such as `drive.google.com/uc`) is not used at all. On other
 hosts a listed host name matches only that exact name (never a subdomain or a parent), and a listed web
-address matches by host and path. Private, loopback, link-local and shared (CGNAT) addresses and
-`localhost` are never looked up, as hosts or in web addresses.
+address matches by host and path, with two exceptions: a listed address on an IP address also matches
+that IP alone, and a listed address with no path (or a path too long to keep) matches by its host. An
+exact address on a shared service that a record lists still matches even when honest programs use the
+same address (for example a public IP-lookup URL with the same query, or a file host's public upload
+address), so read the linked record. Private, loopback, link-local and shared (CGNAT) addresses,
+`localhost`, local-only names (such as `.local`, `.internal`, `.corp`, `.test`), one-word host names and
+unusual spellings of an IP address (such as `127.1` or `2130706433`) are never looked up, as hosts or in
+web addresses.
 
 Limits: **no match does not mean safe**: brand-new malware is in no list, and a list can be wrong.
 Malware already on your computer could edit the local copy. Detonator uses only the npm and PyPI records.
