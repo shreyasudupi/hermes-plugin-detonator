@@ -181,3 +181,27 @@ def test_the_folders_own_package_name_is_collected(tmp_path):
     (sub / "package.json").write_text(json.dumps({"name": "detonator-fake-nested", "version": "2.0.0"}))
     got = {(p["name"], p["version"]) for p in indicators.declared(tmp_path).packages}
     assert got == {("detonator-fake-evil-pkg", "1.0.0")}
+
+
+def test_file_depth_and_per_file_limits_mark_the_check_truncated(tmp_path, monkeypatch):
+    # Within every limit: not truncated.
+    _write(tmp_path / "ok/a/b/notes.py", "URL = 'https://c2.detonator-fake.example/x'\n")
+    c = indicators.from_folder(tmp_path / "ok", "plugin")
+    assert len(c.addresses) == 1 and not c.truncated
+    # A folder deeper than MAX_DEPTH is not read, and the check says so.
+    deep = tmp_path / "deep"
+    _write(deep.joinpath(*[f"d{i}" for i in range(indicators.MAX_DEPTH + 1)], "x.py"),
+           "URL = 'https://deep.detonator-fake.example/x'\n")
+    c = indicators.from_folder(deep, "plugin")
+    assert c.addresses == [] and c.truncated
+    # More files than MAX_FILES.
+    monkeypatch.setattr(indicators, "MAX_FILES", 3)
+    for i in range(5):
+        _write(tmp_path / "many" / f"f{i}.py", "x = 1\n")
+    assert indicators.from_folder(tmp_path / "many", "plugin").truncated
+    monkeypatch.setattr(indicators, "MAX_FILES", 2000)
+    # More web addresses in one file than MAX_URLS_PER_FILE.
+    urls = "\n".join(f"https://h{i}.detonator-fake.example/p" for i in range(indicators.MAX_URLS_PER_FILE + 1))
+    _write(tmp_path / "urls/list.txt", urls)
+    c = indicators.from_folder(tmp_path / "urls", "plugin")
+    assert c.truncated and len(c.addresses) == indicators.MAX_URLS_PER_FILE

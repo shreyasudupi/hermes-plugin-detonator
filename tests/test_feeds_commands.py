@@ -166,7 +166,7 @@ def test_plugin_run_appends_feed_findings_and_writes_summary(plugin, monkeypatch
     saved = json.loads(path.with_suffix(".json").read_text())
     assert saved["feeds"]["packages_checked"] == 1 and saved["verdict"] == "DANGEROUS"
     text = c.summary(evaluation, path)
-    assert "Threat-feed check: 1 packages" in text and "known-malware list" in text
+    assert "Threat-feed check: 1 packages" in text and "on a malware list (confirmed record)" in text
 
 
 def test_mcp_and_skill_runs_append_feed_findings(plugin, monkeypatch, tmp_path):
@@ -181,7 +181,7 @@ def test_mcp_and_skill_runs_append_feed_findings(plugin, monkeypatch, tmp_path):
     monkeypatch.setattr(c.mcp, "evaluate", lambda raw: {"verdict": "ERROR", "findings": [], "detail": "no outside",
                                                         "outside": {"ran": False}})
     out = c.run_mcp_detonation(str(folder))
-    assert "DANGEROUS" in out and "known-malware list" in out
+    assert "DANGEROUS" in out and "on a malware list (confirmed record)" in out
     # skill, text-only: a SKILL.md that installs a made-up bad package
     sk = tmp_path / "skill"
     sk.mkdir()
@@ -203,9 +203,9 @@ def test_runs_without_feed_data_keep_their_verdict(plugin, monkeypatch, tmp_path
 
 def test_comparison_still_works_with_feed_findings(plugin):
     from engine import diff
-    finding = {"rule": "known_malicious_package", "severity": "critical", "title": "Uses x, a package on a known-malware list",
+    finding = {"rule": "known_malicious_package", "severity": "critical", "title": "Uses x, which is on a malware list (confirmed record)",
                "evidence": [], "why": "w", "attack": [], "atlas": []}
     old = {"verdict": "NO_FINDINGS", "findings": [], "feeds": {"checked": True}}
     new = {"verdict": "DANGEROUS", "findings": [finding], "feeds": {"checked": True}}
     changes = diff.compare(old, new)
-    assert "known-malware list" in diff.render("a/b", SHA, SHA, changes)
+    assert "on a malware list (confirmed record)" in diff.render("a/b", SHA, SHA, changes)

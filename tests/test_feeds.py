@@ -51,9 +51,21 @@ def make_feed_dir(tmp: pathlib.Path) -> pathlib.Path:
         _rec("MAL-2099-3", "npm", "detonator-fake-ranged", sources=("ghsa-malware",),
              ranges=[{"type": "SEMVER", "events": [{"introduced": "2.0.0"}, {"fixed": "2.5.0"}]}]),
         _rec("MAL-2099-4", "npm", "detonator-fake-withdrawn", withdrawn=True),
-        _rec("MAL-2099-5", "npm", "detonator-fake-worker", iocs={"domains": ["bad-one.detonator-fake.workers.dev"]}),
+        _rec("MAL-2099-5", "npm", "detonator-fake-worker", iocs={
+            "domains": ["bad-one.detonator-fake.workers.dev", "localhost", "metadata.detonator-fake.internal"],
+            "urls": ["https://drive.google.com/uc?id=detonator-fake-file&export=download",   # shared, query: exact
+                     "https://drive.google.com/uc", "http://ip-api.com/line",                # shared, generic: dropped
+                     "https://free.beeceptor.com/detonator-fake/collect",                    # shared, two parts: kept
+                     "http://100.100.100.200/latest/meta-data", "http://localhost:8080/a/b",  # not public: dropped
+                     "http://10.9.9.9/a/b", "http://[fe80::1]/a/b"]}),
+        # "introduced 0" and listed versions: only the listed versions, unless Datadog says null
+        _rec("MAL-2099-12", "npm", "detonator-fake-intro-listed", versions=["2.1.1"],
+             ranges=[{"type": "SEMVER", "events": [{"introduced": "0"}]}]),
+        _rec("MAL-2099-13", "npm", "detonator-fake-dd-null", versions=["1.0.0"],
+             ranges=[{"type": "SEMVER", "events": [{"introduced": "0"}]}]),
+        _rec("MAL-2099-14", "npm", "detonator-fake-dd-versions", versions=["3.0.0"]),
         _rec("MAL-2099-6", "npm", "Detonator-Fake-Upper"),
-        _rec("MAL-2099-7", "npm", "fs"),                                    # one automated report: dropped
+        _rec("MAL-2099-7", "npm", "fs"),                                    # one source only: dropped
         _rec("MAL-2099-8", "npm", "http", sources=("ghsa-malware",)),       # confirmed: kept
         {"id": "MAL-2099-9", "published": "2099-01-02T00:00:00Z", "credits": [{"name": "Fake Inspector"}],
          "affected": [{"package": {"name": "detonator-fake-credited", "ecosystem": "npm"},
@@ -71,7 +83,9 @@ def make_feed_dir(tmp: pathlib.Path) -> pathlib.Path:
                 z.writestr(f"{r['id']}.json", json.dumps(r))
             z.writestr("GHSA-fake-0000-0000.json", json.dumps(_rec("GHSA-x", "npm", "ignored-ghsa-pkg")))
             z.writestr("MAL-2099-99.json", "not json")
-    (src / "dd-npm.json").write_text(json.dumps({"detonator-fake-dd-only": None, "detonator-fake-evil-pkg": None}))
+    (src / "dd-npm.json").write_text(json.dumps({"detonator-fake-dd-only": None, "detonator-fake-evil-pkg": None,
+                                                 "detonator-fake-dd-null": None,
+                                                 "detonator-fake-dd-versions": ["3.0.1"]}))
     (src / "dd-pypi.json").write_text(json.dumps({"detonator-fake-evil": ["0.1"]}))
     return src
 
@@ -120,10 +134,12 @@ def test_build_from_dir(built):
     assert rows["detonator-fake-ranged"][7] is True                         # ghsa-malware
     assert rows["Detonator_Fake.Evil"][7] is True                           # also in Datadog (PEP 503)
     assert rows["detonator-fake-dd-only"][2] == "DD:detonator-fake-dd-only" and rows["detonator-fake-dd-only"][3] == ["datadog"]
-    assert "detonator-fake-evil" not in rows                                # covered by the OSV record
+    # Datadog's own versions of a name OSV also lists are bad versions too (a row of their own).
+    assert rows["detonator-fake-evil"][2] == "DD:detonator-fake-evil" and rows["detonator-fake-evil"][4] == ["0.1"]
+    assert "DD:detonator-fake-evil-pkg" not in {r[2] for r in _rows(built)}    # null: the OSV row covers it
     assert rows["detonator-fake-evil-pkg"][6] == "2099-01-02"
     meta = json.loads((built / "meta.json").read_text())
-    assert meta["format"] == 1 and meta["mode"] == "full" and meta["skipped"]["withdrawn"] == 1
+    assert meta["format"] == 2 and meta["mode"] == "full" and meta["skipped"]["withdrawn"] == 1
     assert meta["sha256"]["addresses.json"] == hashlib.sha256((built / "addresses.json").read_bytes()).hexdigest()
     addresses = json.loads((built / "addresses.json").read_text())
     assert "host:c2.detonator-fake.example" in addresses and "host:discord.com" not in addresses
@@ -139,7 +155,13 @@ def test_light_build_uses_datadog_only(base, tmp_path):
     (src / "npm-all.zip").unlink()
     feeds.build_from_dir(src, light=True, base=base)
     st = feeds.status(base / "feeds")
-    assert st["mode"] == "light" and st["counts"] == {"npm": 2, "PyPI": 1, "addresses": 0}
+    assert st["mode"] == "light" and st["counts"] == {"npm": 4, "PyPI": 1, "addresses": 0}
+    # A light index holds Datadog's lists only, so only Datadog is credited.
+    text = feeds.status_text(st)
+    assert "Datadog Security Labs" in text and "OpenSSF" not in text
+    _found, summary = feeds.check(_collected(("npm", "detonator-fake-dd-only", "1.0.0")), base / "feeds")
+    section = "\n".join(feeds.report_lines(summary))
+    assert summary["mode"] == "light" and "Datadog Security Labs" in section and "OpenSSF" not in section
 
 
 # ---------------------------------------------------------------------------
@@ -158,6 +180,26 @@ def test_all_versions_listed_and_range(built):
     assert "@detonator-fake/scoped-evil@1.2.3" in titles["reported_malicious_package"]
     ev = next(f for f in found if "ranged" in f.title).evidence[0]
     assert "MAL-2099-3" in ev and "ghsa-malware" in ev and "2099-01-02" in ev and "found in test" in ev
+
+
+def test_listed_versions_win_over_introduced_zero_unless_datadog_says_null(built):
+    rows = {r[2]: r for r in _rows(built)}
+    assert rows["MAL-2099-12"][4] == ["2.1.1"] and rows["MAL-2099-12"][5] is None
+    assert rows["MAL-2099-13"][4] is None and rows["MAL-2099-13"][5] is None      # Datadog: null
+    assert rows["MAL-2099-14"][4] == ["3.0.0"] and rows["DD:detonator-fake-dd-versions"][4] == ["3.0.1"]
+    meta = json.loads((built / "meta.json").read_text())
+    assert meta["skipped"]["all_versions_by_datadog"] == 1 and meta["counts"]["datadog_versions"] == 2
+    found, _ = feeds.check(_collected(("npm", "detonator-fake-intro-listed", "2.1.2"),
+                                      ("npm", "detonator-fake-dd-versions", "3.0.2")), built)
+    assert found == []
+    found, _ = feeds.check(_collected(("npm", "detonator-fake-intro-listed", "2.1.1")), built)
+    assert [f.rule for f in found] == ["reported_malicious_package"]
+    found, _ = feeds.check(_collected(("npm", "detonator-fake-intro-listed", None)), built)
+    assert [f.rule for f in found] == ["package_with_bad_versions"]
+    found, _ = feeds.check(_collected(("npm", "detonator-fake-dd-versions", "3.0.1")), built)
+    assert [f.rule for f in found] == ["known_malicious_package"]
+    found, _ = feeds.check(_collected(("npm", "detonator-fake-dd-null", "7.7.7")), built)
+    assert [f.rule for f in found] == ["known_malicious_package"]
 
 
 def test_versions_outside_the_list_or_range_do_not_match(built):
@@ -217,8 +259,42 @@ def test_addresses_contacted_named_and_guards(built):
         ("url", "https://c2.detonator-fake.example/x", "named")]), built)      # also contacted: one finding
     assert summary["addresses_checked"] == 10
     sev = {f.title: f.severity for f in found}
-    assert sev == {"Contacted c2.detonator-fake.example, an address on a malware list": "high",
-                   "Names raw.githubusercontent.com/…, an address on a malware list, in its files": "medium"}
+    assert sev == {"Contacted c2.detonator-fake.example, an address a malware report lists": "high",
+                   "Names raw.githubusercontent.com/…, an address a malware report lists, in its files": "medium"}
+
+
+def test_shared_host_urls_match_only_with_the_same_query_and_local_urls_never(built):
+    addresses = json.loads((built / "addresses.json").read_text())
+    assert "url:drive.google.com/uc?id=detonator-fake-file&export=download" in addresses
+    assert "url:drive.google.com/uc" not in addresses and "url:ip-api.com/line" not in addresses
+    assert "url:free.beeceptor.com/detonator-fake/collect" in addresses
+    assert not any("100.100.100.200" in k or "localhost" in k or "10.9.9.9" in k or "fe80" in k
+                   or "internal" in k for k in addresses)
+    meta = json.loads((built / "meta.json").read_text())
+    assert meta["skipped"]["generic_shared_url"] == 2
+    honest = [("url", "https://drive.google.com/uc?id=someone-elses-file&export=download", "contacted"),
+              ("url", "https://drive.google.com/uc?export=download&id=detonator-fake-file", "contacted"),
+              ("url", "https://drive.google.com/uc", "contacted"), ("url", "http://ip-api.com/line", "contacted"),
+              ("url", "http://ip-api.com/json", "contacted"), ("host", "drive.google.com", "contacted"),
+              ("url", "http://100.100.100.200/latest/meta-data", "contacted"),
+              ("url", "https://free.beeceptor.com/someone-else/collect", "contacted")]
+    found, _ = feeds.check(_collected(addresses=honest), built)
+    assert found == []
+    found, _ = feeds.check(_collected(addresses=[
+        ("url", "https://drive.google.com/uc?id=detonator-fake-file&export=download#frag", "contacted"),
+        ("url", "https://free.beeceptor.com/detonator-fake/collect/", "named")]), built)
+    assert sorted(f.severity for f in found) == ["high", "medium"]
+
+
+def test_an_index_of_the_old_format_asks_for_an_update(built):
+    meta = json.loads((built / "meta.json").read_text())
+    meta["format"] = 1
+    (built / "meta.json").write_text(json.dumps(meta))
+    st = feeds.status(built)
+    assert not st["exists"] and "another version of Detonator" in st["problem"]
+    assert "/detonate feeds update" in feeds.status_text(st)
+    found, summary = feeds.check(_collected(("npm", "detonator-fake-evil-pkg", None)), built)
+    assert found == [] and not summary["checked"] and "another version" in summary["reason"]
 
 
 def test_shared_hosts_and_private_ips_never_become_keys():
@@ -228,7 +304,23 @@ def test_shared_hosts_and_private_ips_never_become_keys():
     for ip in ("10.0.0.1", "192.168.1.1", "127.0.0.1", "169.254.169.254", "::1", "203.0.113.5", "0.0.0.0"):
         assert b.ip_key(ip) is None, ip
     assert b.ip_key("8.8.8.8") == "ip:8.8.8.8"
-    assert b.url_key("HTTPS://Raw.GitHubUserContent.com/a/b/?x=1#y") == "url:raw.githubusercontent.com/a/b"
+    # On a shared host the exact query is part of the key; elsewhere it is left out.
+    assert b.url_key("HTTPS://Raw.GitHubUserContent.com/a/b/?x=1#y") == "url:raw.githubusercontent.com/a/b?x=1"
+    assert b.url_key("HTTPS://Raw.GitHubUserContent.com/a/b/#y") == "url:raw.githubusercontent.com/a/b"
+    assert b.url_key("https://c2.detonator-fake.example/a?x=1#y") == "url:c2.detonator-fake.example/a"
+    # A shared-host URL with no query and a one-part path says nothing about who is behind it.
+    for generic in ("https://drive.google.com/uc", "http://ip-api.com/line", "https://free.beeceptor.com/x"):
+        assert b.url_key(generic) is None and b.generic_shared_url(generic), generic
+    assert b.url_key("https://c2.detonator-fake.example/x") == "url:c2.detonator-fake.example/x"
+    # Hosts that are not public never become keys.
+    for local in ("http://100.100.100.200/latest/meta-data", "http://localhost:8080/a/b", "http://10.0.0.1/a/b",
+                  "http://[::1]/a/b", "http://169.254.169.254/latest/meta-data", "http://x.detonator-fake.internal/a"):
+        assert b.url_key(local) is None and not b.generic_shared_url(local), local
+    assert b.host_key("localhost") is None and b.host_key("metadata.detonator-fake.internal") is None
+    for host in ("raw.github.com", "files.catbox.moe", "litterbox.catbox.moe", "catbox.moe", "beeceptor.com",
+                 "free.beeceptor.com"):
+        assert b.host_key(host) is None, host
+    assert b.host_key("detonator-fake.free.beeceptor.com") == "host:detonator-fake.free.beeceptor.com"
     assert feeds.address_keys({"kind": "url", "value": "http://api.telegram.org/botX/sendMessage"}) == \
         ["url:api.telegram.org/botX/sendMessage"]
     assert "api.telegram.org" in feeds.shared_hosts()
@@ -461,8 +553,12 @@ def test_hostile_names_never_reach_titles_raw():
 
 
 def test_rules_are_registered_with_mitre():
-    for name in ("known_malicious_package", "reported_malicious_package", "package_with_bad_versions"):
-        assert {"T1195.001", "T1195.002"} <= set(rules.RULES[name].attack)
-        assert "AML.T0010.001" in rules.RULES[name].atlas
-    assert {"T1071.001", "T1105", "T1041"} <= set(rules.RULES["known_malicious_address"].attack)
-    assert rules.RULES["known_malicious_address"].atlas == ("AML.T0025",)
+    # Only what holds every time the rule fires: a listed package is a supply-chain compromise of a
+    # software dependency (T1195.001); the two package-use rules also mean installing it (T1204.005).
+    for name in ("known_malicious_package", "reported_malicious_package"):
+        assert rules.RULES[name].attack == ("T1195.001", "T1204.005")
+        assert rules.RULES[name].atlas == ("AML.T0010.001",)
+    assert rules.RULES["package_with_bad_versions"].attack == ("T1195.001",)
+    assert rules.RULES["package_with_bad_versions"].atlas == ("AML.T0010.001",)
+    # An address may only be named in a file, or only looked up: no technique holds for every case.
+    assert rules.RULES["known_malicious_address"].attack == () and rules.RULES["known_malicious_address"].atlas == ()

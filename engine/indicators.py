@@ -30,6 +30,7 @@ MAX_FILES = 2000            # files looked at while walking a folder
 MAX_FILE_BYTES = 2_000_000
 MAX_TEXT_BYTES = 30_000_000  # text searched for addresses, per test
 MAX_DEPTH = 8
+MAX_URLS_PER_FILE = 400   # also 400 host names and 200 IP addresses per file
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "site-packages", "site", ".tox", "dist-info"}
 CODE_SUFFIXES = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh", ".ps1", ".rb", ".pl", ".go", ".rs",
                  ".json", ".yaml", ".yml", ".toml", ".md", ".txt", ".cfg", ".ini", ".env", ".html"}
@@ -95,19 +96,24 @@ class Collected:
 # ---------------------------------------------------------------------------
 # Walking a folder (no links out, sizes capped)
 # ---------------------------------------------------------------------------
-def _walk(folder: Path, skip=SKIP_DIRS):
-    """(path, relative posix path) of plain files, shallowest first, never into skipped folders."""
+def _walk(folder: Path, skip=SKIP_DIRS, out: "Collected | None" = None):
+    """(path, relative posix path) of plain files, shallowest first, never into skipped folders.
+    With `out`, hitting the depth or file limit marks it truncated."""
     folder = Path(folder)
     seen = 0
     for dirpath, dirnames, filenames in os.walk(folder):
         rel_dir = Path(dirpath).relative_to(folder)
         if len(rel_dir.parts) >= MAX_DEPTH:
+            if out is not None and any(d not in skip and not d.endswith(".dist-info") for d in dirnames):
+                out.truncated = True
             dirnames[:] = []
         dirnames[:] = sorted(d for d in dirnames if d not in skip and not d.endswith(".dist-info")
                              and not os.path.islink(os.path.join(dirpath, d)))
         for name in sorted(filenames):
             seen += 1
             if seen > MAX_FILES:
+                if out is not None:
+                    out.truncated = True
                 return
             yield Path(dirpath) / name, (rel_dir / name).as_posix()
 
@@ -229,7 +235,7 @@ def _lock_entries(data) -> list:
 def declared(folder: Path, out: Collected | None = None) -> Collected:
     out = out or Collected()
     folder = Path(folder)
-    for path, rel in _walk(folder):
+    for path, rel in _walk(folder, out=out):
         name = path.name.lower()
         if name in ("package-lock.json", "npm-shrinkwrap.json"):
             data = _json(path, folder)
@@ -453,7 +459,7 @@ def named_addresses(folder: Path, out: Collected | None = None, where_prefix: st
     out = out or Collected()
     folder = Path(folder)
     budget = MAX_TEXT_BYTES
-    for path, rel in _walk(folder):
+    for path, rel in _walk(folder, out=out):
         if path.suffix.lower() not in CODE_SUFFIXES and path.name != text.SKILL_FILE and path.suffix:
             continue
         body = _read(path, folder, 1_000_000)
@@ -468,13 +474,17 @@ def named_addresses(folder: Path, out: Collected | None = None, where_prefix: st
 
 
 def addresses_in_text(body: str, where: str, out: Collected, how: str = "named") -> None:
-    urls = list(dict.fromkeys(text.URL_RE.findall(body)))[:400]
-    for u in urls:
-        out.address("url", u, how, where)
+    urls = list(dict.fromkeys(text.URL_RE.findall(body)))
     rest = text.URL_RE.sub(" ", body)
-    for h in list(dict.fromkeys(m.group(0).lower() for m in rules._HOST_RE.finditer(rest)))[:400]:
+    hosts = list(dict.fromkeys(m.group(0).lower() for m in rules._HOST_RE.finditer(rest)))
+    ips = list(dict.fromkeys(rules._IP_RE.findall(rest)))
+    if len(urls) > MAX_URLS_PER_FILE or len(hosts) > MAX_URLS_PER_FILE or len(ips) > MAX_URLS_PER_FILE // 2:
+        out.truncated = True
+    for u in urls[:MAX_URLS_PER_FILE]:
+        out.address("url", u, how, where)
+    for h in hosts[:MAX_URLS_PER_FILE]:
         out.address("host", h, how, where)
-    for ip in list(dict.fromkeys(rules._IP_RE.findall(rest)))[:200]:
+    for ip in ips[:MAX_URLS_PER_FILE // 2]:
         out.address("ip", ip, how, where)
 
 

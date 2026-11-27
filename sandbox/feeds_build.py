@@ -37,7 +37,10 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-FORMAT = 1
+# 2: shared-host URL keys carry their query, generic shared-host URLs and non-global hosts are left
+# out, and a record's listed versions win over an "introduced 0" range. An index of format 1 is
+# refused (engine/feeds.py asks for `/detonate feeds update`), so old and new keys never mix.
+FORMAT = 2
 OSV_NPM = "https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip"
 OSV_PYPI = "https://osv-vulnerabilities.storage.googleapis.com/PyPI/all.zip"
 DD_NPM = "https://raw.githubusercontent.com/DataDog/malicious-software-packages-dataset/main/samples/npm/manifest.json"
@@ -59,8 +62,12 @@ MAX_NAME = 214                   # npm's own limit; PyPI names are shorter
 READ_CHUNK = 1 << 20
 
 # Shared service hosts: real malware uses them (a Telegram bot, a Discord webhook, a GitHub
-# raw file, an IP-lookup service), but so does every honest program. An indicator on one of
-# these hosts only ever counts as the FULL address (host and path); the host alone never does.
+# raw file, an IP-lookup service), but so does every honest program. The host alone never counts.
+# A URL on one of them counts only as host, path and its exact query when it has a query; without
+# a query only when the path has at least two parts (`/uc` or `/line` alone says nothing about
+# who is behind it). Only exact host names are listed: a per-user subdomain of a tunnel, request
+# bin or hosting service (`<name>.free.beeceptor.com`, `<name>.ngrok-free.app`) names one
+# account, so it still counts as a host on its own.
 # engine/feeds.py reads this same list, so the index and the lookup always agree.
 SHARED_HOSTS = frozenset({
     "api.telegram.org", "t.me", "telegram.org",
@@ -79,11 +86,36 @@ SHARED_HOSTS = frozenset({
     "bit.ly", "tinyurl.com", "transfer.sh", "webhook.site", "hooks.slack.com", "slack.com",
     "microsoft.com", "onedrive.live.com", "1drv.ms", "apple.com", "cloudflare.com",
     "localhost", "example.com",
+    # Added from the hosts real malware records list (file hosts, request bins, tunnels, pastebins,
+    # messaging and cloud services that honest programs use too).
+    "raw.github.com", "canary.discord.com", "ptb.discord.com",
+    "catbox.moe", "files.catbox.moe", "litterbox.catbox.moe", "litter.catbox.moe",
+    "beeceptor.com", "free.beeceptor.com", "proxy.beeceptor.com",
+    "gofile.io", "store1.gofile.io", "store4.gofile.io", "store9.gofile.io", "cold-eu-par-1.gofile.io",
+    "store-eu-par-12.gofile.io", "pixeldrain.com", "tmpfiles.org", "temp.sh", "file.io", "filetransfer.io",
+    "transfer.archivete.am", "sendit.sh", "anonfile.io", "file.garden", "pomf2.lain.la", "0x0.st",
+    "send.tresorit.com", "api.npoint.io", "jsonkeeper.com", "www.jsonkeeper.com", "api.counterapi.dev",
+    "v1.nocodeapi.com", "paste-bin.org", "paste.rs", "dpaste.org", "termbin.com", "controlc.com",
+    "ntfy.sh", "maker.ifttt.com", "grabify.link", "shorturl.at", "gg.gg", "urlto.me",
+    "ngrok.io", "ngrok.app", "ngrok-free.app", "ngrok-free.dev", "trycloudflare.com", "pipedream.net",
+    "m.pipedream.net", "requestbin.net", "oastify.com", "oast.fun", "canarytokens.com",
+    "workers.dev", "pages.dev", "vercel.app", "netlify.app", "herokuapp.com", "onrender.com",
+    "glitch.me", "replit.dev", "repl.co", "up.railway.app", "pythonanywhere.com", "duckdns.org",
+    "gitea.com", "codeberg.org", "git.sr.ht", "gitflic.ru", "test.pypi.org",
+    "web.archive.org", "ipfs.io", "gateway.pinata.cloud", "drive.usercontent.google.com",
+    "script.google.com", "dl.dropbox.com", "steamcommunity.com", "whatsapp.com", "s.whatsapp.net",
+    "open.feishu.cn", "filev2.getsession.org", "seed1.getsession.org", "edef4.pcloud.com",
+    "www.image2url.com", "eth-sepolia.g.alchemy.com", "testnet.archival.chain.grpc-web.injective.network",
+    "blob.core.windows.net", "cloudfront.net", "azurewebsites.net", "firebaseio.com", "supabase.co",
+    "ingest.sentry.io", "ingest.us.sentry.io", "sentry.io",
 })
+
+# Host names that never leave this computer or its network; never looked up.
+_LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
 
 # Names of Node's built-in modules. On npm these names are empty placeholder packages, and many
 # honest projects list them as dependencies by mistake. A record for one of these names is kept
-# only when it is confirmed (a single automated report is not enough; `fs` and `http` are
+# only when it is confirmed (a report from a single source is not enough; `fs` and `http` are
 # listed that way today).
 NODE_BUILTINS = frozenset("""assert async_hooks buffer child_process cluster console constants crypto dgram
 diagnostics_channel dns domain events fs http http2 https inspector module net os path perf_hooks process
@@ -124,12 +156,26 @@ def clean_name(value) -> str | None:
     return value
 
 
+def non_global_host(host) -> bool:
+    """True for localhost, local-only names and IP addresses that are not public (loopback,
+    private, link-local, shared CGNAT space such as 100.100.100.200, multicast)."""
+    h = str(host or "").strip().lower().rstrip(".").strip("[]")
+    if h == "localhost" or h.endswith(_LOCAL_SUFFIXES):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    return not ip.is_global or ip.is_multicast
+
+
 def host_key(host) -> str | None:
-    """'host:<name>' for a plain host name, or None (not a host, or a shared service host)."""
+    """'host:<name>' for a plain host name, or None (not a host, a local-only name, or a shared
+    service host)."""
     if not isinstance(host, str):
         return None
     h = host.strip().lower().rstrip(".")
-    if not _HOST_RE.match(h) or h in SHARED_HOSTS:
+    if not _HOST_RE.match(h) or h in SHARED_HOSTS or non_global_host(h):
         return None
     return "host:" + h
 
@@ -147,9 +193,11 @@ def ip_key(value) -> str | None:
     return "ip:" + str(ip)
 
 
-def url_key(value) -> str | None:
-    """'url:<host><path>' (scheme, port, query and fragment left out, host in lower case).
-    None when there is no host, or when the address is only a host (no path)."""
+MAX_KEY = 760
+
+
+def url_parts(value):
+    """(host, path, query) of a URL (host in lower case, path without a trailing slash), or None."""
     if not isinstance(value, str) or len(value) > 2000:
         return None
     text = value.strip()
@@ -160,10 +208,39 @@ def url_key(value) -> str | None:
         host = (parts.hostname or "").rstrip(".")
     except ValueError:
         return None
-    path = parts.path.rstrip("/")
-    if not host or not path or len(path) > 500 or any(c.isspace() for c in path):
+    return host, parts.path.rstrip("/"), parts.query
+
+
+def generic_shared_url(value) -> bool:
+    """A URL on a shared service host that says too little to count: no query and a path of
+    fewer than two parts (`drive.google.com/uc`, `ip-api.com/line`)."""
+    p = url_parts(value)
+    if not p or p[0] not in SHARED_HOSTS or non_global_host(p[0]):
+        return False
+    host, path, query = p
+    return bool(path) and not query and len([s for s in path.split("/") if s]) < 2
+
+
+def url_key(value) -> str | None:
+    """'url:<host><path>' (scheme, port, query and fragment left out, host in lower case); on a
+    shared service host 'url:<host><path>?<query>' with the exact query when there is one.
+    None when there is no host or path, for a host that is not public (localhost, private,
+    loopback, link-local, CGNAT), and for a generic URL on a shared host (see generic_shared_url)."""
+    p = url_parts(value)
+    if not p:
         return None
-    return "url:" + host + path
+    host, path, query = p
+    if not host or not path or len(path) > 500 or any(c.isspace() for c in path) or non_global_host(host):
+        return None
+    key = "url:" + host + path
+    if host in SHARED_HOSTS:
+        if query:
+            if any(c.isspace() for c in query):
+                return None
+            key += "?" + query
+        elif len([s for s in path.split("/") if s]) < 2:
+            return None
+    return key if len(key) <= MAX_KEY else None
 
 
 def address_keys(value, kind: str) -> list:
@@ -177,12 +254,12 @@ def address_keys(value, kind: str) -> list:
         if key:
             host = key[4:].split("/", 1)[0]
             return [key] + [k for k in (ip_key(host),) if k]
-        # A URL that is only a host counts as that host (never for a shared service host).
-        try:
-            host = urllib.parse.urlsplit(value.strip() if "://" in value[:12] else "http://" + value.strip()).hostname
-        except (ValueError, AttributeError):
+        # A URL with no usable key (only a host, or a path too long) counts as its host; never a
+        # shared service host or one that is not public (host_key and ip_key refuse those).
+        p = url_parts(value)
+        if not p:
             return []
-        return [k for k in (host_key(host), ip_key(host or "")) if k]
+        return [k for k in (host_key(p[0]), ip_key(p[0])) if k]
     return []
 
 
@@ -354,10 +431,13 @@ def records(zip_path: str, ecosystem: str, stats: dict):
                 listed = a.get("versions")
                 listed = [v for v in listed if isinstance(v, str) and 0 < len(v) <= 100][:MAX_VERSIONS] \
                     if isinstance(listed, list) else []
-                if all_versions:
-                    versions, events = None, None
-                elif listed:
+                # Listed versions win: a record that says "introduced 0" and also lists the versions
+                # it saw is about those versions, not every version (build() still marks every
+                # version when Datadog's manifest lists the name with null).
+                if listed:
                     versions, events = listed, None
+                elif all_versions:
+                    versions, events = None, None
                 elif events:
                     versions = None
                 else:
@@ -412,9 +492,17 @@ def build(out_dir: str, files: dict, light: bool, urls: dict) -> dict:
                         continue
                     if in_dd and "datadog" not in sources:
                         sources = sources + ["datadog"]
+                    if in_dd and manifests[eco][dd_keys[eco][key]] is None:
+                        # Datadog's manifest: null means every version is malicious.
+                        if versions is not None or events is not None:
+                            stats["all_versions_by_datadog"] = stats.get("all_versions_by_datadog", 0) + 1
+                        versions, events = None, None
                     seen[eco].add(key)
                     emit([eco, name, rid, sources, versions, events, published, confirmed])
                     for kind, value in iocs:
+                        if kind == "urls" and generic_shared_url(value):
+                            stats["generic_shared_url"] = stats.get("generic_shared_url", 0) + 1
+                            continue
                         for k in address_keys(value, kind):
                             ids = addresses.get(k)
                             if ids is None:
@@ -427,8 +515,12 @@ def build(out_dir: str, files: dict, light: bool, urls: dict) -> dict:
         for eco, manifest in manifests.items():
             for name, versions in manifest.items():
                 if name_key(eco, name) in seen[eco]:
-                    continue
-                counts["datadog_only"] += 1
+                    if versions is None:
+                        continue     # the OSV rows for this name already cover every version
+                    # Datadog's own versions are bad versions too, next to what OSV lists.
+                    counts["datadog_versions"] = counts.get("datadog_versions", 0) + 1
+                else:
+                    counts["datadog_only"] += 1
                 emit([eco, name, "DD:" + name, ["datadog"], versions, None, "", True])
     counts["addresses"] = len(addresses)
     addr_path = os.path.join(out_dir, "addresses.json")

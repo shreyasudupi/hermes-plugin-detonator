@@ -204,26 +204,44 @@ Used by `/detonate-skill`. The text rules read the skill's files on your compute
 
 ## Threat-feed check (offline malware lists)
 
-Every package a plugin, MCP server or skill installs or names (installed `node_modules` and Python
-`site` folders, lock files, `package.json`, `requirements*.txt`, `pyproject.toml`, install commands in a
-skill's instructions and scripts, and install commands started during the run) and every web address it
-contacted or names in its files is looked up in a local copy of two public malware lists: OpenSSF
-Malicious Packages (through OSV's bulk export) and Datadog Security Labs' malicious package lists, both
-Apache-2.0. The copy is downloaded only by `/detonate feeds update`; nothing is looked up online during a
-test. Without that copy the report says "Not checked". A package counts as confirmed when two or more
-sources report it, when GitHub's malware review (`ghsa-malware`) does, or when Datadog also lists it.
-A record for every version matches even when the version is not pinned. PyPI names are compared the way PyPI does; npm names exactly, capital letters included. A record for a name that is also a Node built-in module (`fs`, `http` and so on, which honest projects often list by mistake) is used only when it is confirmed. Shared services (GitHub,
-Discord, Telegram, IP-lookup sites, package registries and similar; the list is `SHARED_HOSTS` in
-`sandbox/feeds_build.py`) only match by their full address, and other hosts only by their exact name, so
-one bad `*.workers.dev` site never flags another. Private, loopback and the sandbox's own addresses are
-never looked up. No match does not mean safe: brand-new malware is in no list.
+The packages Detonator finds that a plugin, MCP server or skill installs or names (installed
+`node_modules` and Python `site` folders of a downloaded MCP server, `package-lock.json` and
+`npm-shrinkwrap.json`, `package.json`, `requirements*.txt`, `pyproject.toml`, install commands in a
+skill's instructions and scripts, and install commands started during the run) and the web addresses it
+contacted (a DNS lookup counts) or names in its files are looked up in a local copy of two public malware
+lists: OpenSSF Malicious Packages (through OSV's bulk export) and Datadog Security Labs' malicious package
+lists, both Apache-2.0. Detonator uses only their npm and PyPI records. Other lock files (`yarn.lock`,
+`pnpm-lock.yaml`, `poetry.lock`, `uv.lock`) are not read, a plugin's dependencies are not installed (only
+what its files declare counts), and collection stops at 5,000 packages and 2,000 addresses per test,
+2,000 files per folder read, 8 folder levels and 400 web addresses per file; the report then says not
+everything was checked. The copy is downloaded only by `/detonate feeds update`; nothing is looked up
+online during a test. Without that copy the report says "Not checked".
+
+A package record counts as confirmed when two or more sources report it, when the source `ghsa-malware`
+does, or when Datadog's manifest lists the name (so every row of a light index, which holds Datadog's
+lists only, is confirmed). A record matches every version only when it lists no versions, or when
+Datadog's manifest lists the name with no versions (null: every version is malicious); otherwise only the
+listed versions (or the versions inside its ranges) match, and the versions Datadog lists for a name are
+bad versions too. PyPI names are compared the way PyPI does; npm names exactly, capital letters included.
+A record for a name that is also a Node built-in module (`fs`, `http` and so on, which honest projects
+often list by mistake) is used only when it is confirmed. Addresses are not graded: an address one
+malware report lists counts the same as one many list.
+
+Shared services (GitHub, Discord, Telegram, IP-lookup sites, package registries, file hosts, request bins,
+tunnels and similar; the list is `SHARED_HOSTS` in `sandbox/feeds_build.py`) match only by host and path,
+with the exact query when the listed address has one, never by the host name; a listed address there with
+no query and a path of fewer than two parts is not used. On other hosts a listed host name matches only that
+exact name (never a subdomain or a parent), so one bad `*.workers.dev` site never flags another, and a listed
+web address matches by host and path. Private, loopback, link-local and shared (CGNAT) addresses,
+`localhost` and the sandbox's own addresses are never looked up, as hosts or inside web addresses. No
+match does not mean safe: brand-new malware is in no list.
 
 | Rule | Severity | Why it matters | MITRE |
 |---|---|---|---|
-| `known_malicious_package` | critical | It installs or uses a package version that public malware lists record as malicious, and more than one source (or GitHub's own malware review, or Datadog's collected samples) agrees. Malicious packages steal keys and plant backdoors the moment they are installed, often before any of their code is called, so this alone is a reason not to install it. | [T1195.001](https://attack.mitre.org/techniques/T1195/001/) [T1195.002](https://attack.mitre.org/techniques/T1195/002/) [T1204.005](https://attack.mitre.org/techniques/T1204/005/) [AML.T0010.001](https://atlas.mitre.org/techniques/AML.T0010.001) |
-| `reported_malicious_package` | high | It installs or uses a package version that one public malware list reports as malicious. Only one automated source says so, so it can be a mistake, but treat the package as unsafe until you have checked the linked record. | [T1195.001](https://attack.mitre.org/techniques/T1195/001/) [T1195.002](https://attack.mitre.org/techniques/T1195/002/) [T1204.005](https://attack.mitre.org/techniques/T1204/005/) [AML.T0010.001](https://atlas.mitre.org/techniques/AML.T0010.001) |
-| `known_malicious_address` | high when contacted during the test, medium when only named | A web address that public malware lists record as used by malicious packages (to send stolen data, fetch a second stage or take orders). Contacting it during the test is serious; only naming it in code or instructions deserves a look. Shared services such as GitHub or Discord count only by their full address, never by the host name alone. | [T1071.001](https://attack.mitre.org/techniques/T1071/001/) [T1105](https://attack.mitre.org/techniques/T1105/) [T1041](https://attack.mitre.org/techniques/T1041/) [AML.T0025](https://atlas.mitre.org/techniques/AML.T0025) |
-| `package_with_bad_versions` | low | It depends on a package without an exact version, and some versions of that package are on a malware list. The version you would get today is probably not one of them, but pin an exact, known-good version. | [T1195.001](https://attack.mitre.org/techniques/T1195/001/) [T1195.002](https://attack.mitre.org/techniques/T1195/002/) [AML.T0010.001](https://atlas.mitre.org/techniques/AML.T0010.001) |
+| `known_malicious_package` | critical | It installs or uses a package version that is on a public malware list, in a confirmed record: two or more sources report it, the source `ghsa-malware` does, or Datadog's manifest lists the name. A list can be wrong, but a malicious package often steals keys or plants a backdoor the moment it is installed, before any of its code is called, so do not install it until you have checked the linked record. | [T1195.001](https://attack.mitre.org/techniques/T1195/001/) [T1204.005](https://attack.mitre.org/techniques/T1204/005/) [AML.T0010.001](https://atlas.mitre.org/techniques/AML.T0010.001) |
+| `reported_malicious_package` | high | It installs or uses a package version that one public malware list reports as malicious. Only one source says so, so it can be a mistake, but treat the package as unsafe until you have checked the linked record. | [T1195.001](https://attack.mitre.org/techniques/T1195/001/) [T1204.005](https://attack.mitre.org/techniques/T1204/005/) [AML.T0010.001](https://atlas.mitre.org/techniques/AML.T0010.001) |
+| `known_malicious_address` | high when contacted during the test (a DNS lookup counts), medium when only named | A web address that a malware report lists: records of malicious packages name it, for example as a place to send data or fetch more code. Addresses are not graded by how many sources report them, so check the linked records. Contacting it during the test (even only looking up its name) is reported as high; only naming it in code or instructions deserves a look. On shared services such as GitHub or Discord only the host and path count (with the exact query when the record has one), never the host name alone, and generic addresses there (no query and a one-part path) are not used. | – |
+| `package_with_bad_versions` | low | It depends on a package without an exact version, and some versions of that package are on a malware list. The version you would get today is probably not one of them, but pin an exact, known-good version. | [T1195.001](https://attack.mitre.org/techniques/T1195/001/) [AML.T0010.001](https://atlas.mitre.org/techniques/AML.T0010.001) |
 
 ## Declarations and coverage
 

@@ -469,27 +469,30 @@ RULES.update({
 # ---------------------------------------------------------------------------
 RULES.update({
     "known_malicious_package": Rule(
-        "It installs or uses a package version that public malware lists record as malicious, and more than "
-        "one source (or GitHub's own malware review, or Datadog's collected samples) agrees. Malicious packages "
-        "steal keys and plant backdoors the moment they are installed, often before any of their code is "
-        "called, so this alone is a reason not to install it.",
-        ("T1195.001", "T1195.002", "T1204.005"), ("AML.T0010.001",)),
+        "It installs or uses a package version that is on a public malware list, in a confirmed record: two "
+        "or more sources report it, the source `ghsa-malware` does, or Datadog's manifest lists the name. A "
+        "list can be wrong, but a malicious package often steals keys or plants a backdoor the moment it is "
+        "installed, before any of its code is called, so do not install it until you have checked the linked "
+        "record.",
+        ("T1195.001", "T1204.005"), ("AML.T0010.001",)),
     "reported_malicious_package": Rule(
         "It installs or uses a package version that one public malware list reports as malicious. Only one "
-        "automated source says so, so it can be a mistake, but treat the package as unsafe until you have "
-        "checked the linked record.",
-        ("T1195.001", "T1195.002", "T1204.005"), ("AML.T0010.001",)),
+        "source says so, so it can be a mistake, but treat the package as unsafe until you have checked the "
+        "linked record.",
+        ("T1195.001", "T1204.005"), ("AML.T0010.001",)),
     "known_malicious_address": Rule(
-        "A web address that public malware lists record as used by malicious packages (to send stolen data, "
-        "fetch a second stage or take orders). Contacting it during the test is serious; only naming it in "
-        "code or instructions deserves a look. Shared services such as GitHub or Discord count only by their "
-        "full address, never by the host name alone.",
-        ("T1071.001", "T1105", "T1041"), ("AML.T0025",)),
+        "A web address that a malware report lists: records of malicious packages name it, for example as a "
+        "place to send data or fetch more code. Addresses are not graded by how many sources report them, so "
+        "check the linked records. Contacting it during the test (even only looking up its name) is reported "
+        "as high; only naming it in code or instructions deserves a look. On shared services such as GitHub "
+        "or Discord only the host and path count (with the exact query when the record has one), never the "
+        "host name alone, and generic addresses there (no query and a one-part path) are not used.",
+        (), ()),
     "package_with_bad_versions": Rule(
         "It depends on a package without an exact version, and some versions of that package are on a "
         "malware list. The version you would get today is probably not one of them, but pin an exact, "
         "known-good version.",
-        ("T1195.001", "T1195.002"), ("AML.T0010.001",)),
+        ("T1195.001",), ("AML.T0010.001",)),
 })
 
 # Exact persistence locations -> ATT&CK sub-technique.

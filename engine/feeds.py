@@ -1,4 +1,4 @@
-"""Threat-feed check: compare what a test found with public lists of known malware, offline.
+"""Threat-feed check: compare what a test found with public malware lists, offline.
 
 The lists are downloaded only when the person runs `/detonate feeds update` (or `hermes detonate
 feeds update`) and says yes. Tests then look names up in the local copy: nothing about the plugins,
@@ -11,7 +11,7 @@ Lists (both Apache-2.0):
 Disclosure (catalog rule 13): `docker run` of the pinned python image from sandbox/Dockerfile.mcp
 to download the lists and build a small index (about 3 MB). Docker does not limit where this container
 connects; the download script, sandbox/feeds_build.py, fetches only from those two hosts and refuses
-any other host or a redirect to one. It runs with the same lock-down as the package download container
+any other host or a redirect to one (with a proxy configured, it connects through that proxy). It runs with the same lock-down as the package download container
 (engine/mcp_sources.py: read-only root, no capabilities, your user id, memory and process caps), never
 gets host networking, and is watched the same way: it is removed if its work folder grows past
 UPDATE_MAX_BYTES or it runs past UPDATE_TIMEOUT_S. The index is then checked strictly here before it
@@ -40,7 +40,7 @@ from pathlib import Path
 from . import rules, runner
 from .rules import CRITICAL, HIGH, LOW, MEDIUM, Finding
 
-FORMAT = 1
+FORMAT = 2   # sandbox/feeds_build.py FORMAT; an index of another format is not used
 STALE_DAYS = 14
 UPDATE_TIMEOUT_S = 1800
 # The download container writes into a work folder on your disk: the full lists are about 300 MB
@@ -58,6 +58,7 @@ MAX_ADDRESS_KEYS = 500_000
 MIN_COUNTS = {"full": {"npm": 100_000, "PyPI": 5_000}, "light": {"npm": 10_000, "PyPI": 500}}
 SHRINK_LIMIT = 0.5
 ATTRIBUTION = "Malware lists: OpenSSF Malicious Packages via OSV, Datadog Security Labs; Apache-2.0"
+ATTRIBUTION_LIGHT = "Malware lists: Datadog Security Labs; Apache-2.0"
 LIMIT_SENTENCE = "No match does not mean safe: brand-new malware is in no list."
 NO_DATA = ("Not checked: no threat-feed data on this computer. Run `/detonate feeds update` to add this check.")
 HOSTS = ("osv-vulnerabilities.storage.googleapis.com", "raw.githubusercontent.com")
@@ -74,6 +75,15 @@ _ECOS = ("npm", "PyPI")
 
 class FeedError(Exception):
     pass
+
+
+class OldFormat(FeedError):
+    pass
+
+
+def attribution(mode) -> str:
+    """Who made the lists in an index of this mode: a light index holds Datadog's lists only."""
+    return ATTRIBUTION_LIGHT if mode == "light" else ATTRIBUTION
 
 
 # ---------------------------------------------------------------------------
@@ -153,7 +163,11 @@ def read_meta(folder: Path) -> dict:
         meta = json.loads(_read_bytes(folder / "meta.json", MAX_META_BYTES))
     except (OSError, ValueError) as exc:
         raise FeedError(f"meta.json is unreadable ({type(exc).__name__})")
-    if not isinstance(meta, dict) or meta.get("format") != FORMAT:
+    if not isinstance(meta, dict):
+        raise FeedError("meta.json is not an index this version of Detonator understands")
+    if meta.get("format") != FORMAT:
+        if type(meta.get("format")) is int:
+            raise OldFormat("it was built by another version of Detonator and must be downloaded again")
         raise FeedError("meta.json is not an index this version of Detonator understands")
     if not (isinstance(meta.get("built"), str) and _BUILT_RE.match(meta["built"])):
         raise FeedError("meta.json has no valid build time")
@@ -296,6 +310,8 @@ def status(folder: Path | None = None) -> dict:
         return {"exists": False, "problem": "no threat-feed data on this computer"}
     try:
         meta = read_meta(folder)
+    except OldFormat as exc:
+        return {"exists": False, "problem": f"the threat-feed data cannot be used: {exc}"}
     except FeedError as exc:
         return {"exists": False, "problem": f"the threat-feed data is damaged ({exc})"}
     age = _age_days(meta["built"])
@@ -308,13 +324,13 @@ def status_text(st: dict | None = None) -> str:
     st = st or status()
     if not st.get("exists"):
         return (f"Threat-feed data: none ({st.get('problem')}). Tests skip the malware-list check. "
-                "`/detonate feeds update` downloads the lists once (asks first).")
+                "`/detonate feeds update` downloads the lists (asks first); run it again when the data is old.")
     c = st["counts"]
     when = st["built"][:10]
     age = f"{st['age_days']} day{'s' if st['age_days'] != 1 else ''} old"
     line = (f"Threat-feed data: {st['mode']} index from {when} ({age}"
             + (", old: run `/detonate feeds update`" if st["old"] else "") + f"): {c['npm']:,} npm and "
-            f"{c['PyPI']:,} PyPI package records, {c['addresses']:,} addresses. {ATTRIBUTION}.")
+            f"{c['PyPI']:,} PyPI package records, {c['addresses']:,} addresses. {attribution(st['mode'])}.")
     if st["mode"] == "light":
         line += " Light index: Datadog's lists only, no addresses."
     return line
@@ -339,7 +355,7 @@ def update_question() -> str:
             f"Docker container that downloads {FULL_SIZE} for the full lists or {LIGHT_SIZE} for the light ones "
             "(Datadog only, no web addresses) and builds a small index on this computer. Its download script "
             f"fetches only from {HOSTS[0]} (OpenSSF Malicious Packages via OSV) and {HOSTS[1]} (Datadog's "
-            "malicious package lists) and refuses any other host. Nothing about your plugins, servers or skills "
+            "malicious package lists), through your proxy when one is set, and refuses any other host. Nothing about your plugins, servers or skills "
             "is sent: tests later only look names up in that local copy.")
 
 
@@ -541,7 +557,8 @@ def lookup_packages(items: list, folder: Path | None = None) -> list:
 
 
 def address_keys(item: dict) -> list:
-    """Index keys one collected address may match. Shared service hosts match only a full URL."""
+    """Index keys one collected address may match. On a shared service host only a URL counts (host,
+    path and its exact query), built by the same url_key as the index."""
     b = _builder()
     value, kind = str(item.get("value") or ""), item.get("kind")
     if kind == "ip":
@@ -615,9 +632,9 @@ def findings_for(packages: list, addresses: list) -> list:
             continue
         if how == "exact":
             rule, sev = ("known_malicious_package", CRITICAL) if row[7] else ("reported_malicious_package", HIGH)
-            title = (f"Uses {_pkg_title(it['name'], it.get('version'))}, a package on a known-malware list"
+            title = (f"Uses {_pkg_title(it['name'], it.get('version'))}, which is on a malware list (confirmed record)"
                      if row[7] else
-                     f"Uses {_pkg_title(it['name'], it.get('version'))}, a package one malware list reports")
+                     f"Uses {_pkg_title(it['name'], it.get('version'))}, which one malware source reports")
         else:
             rule, sev = "package_with_bad_versions", LOW
             title = (f"Uses {_pkg_title(it['name'], None)} without an exact version; some versions of it "
@@ -633,8 +650,8 @@ def findings_for(packages: list, addresses: list) -> list:
             continue    # already reported as contacted
         shown = rules._safe_name(key.split(":", 1)[1].split("/", 1)[0], 80) + ("/…" if key.startswith("url:")
                                                                                 and "/" in key else "")
-        title = (f"Contacted {shown}, an address on a malware list" if contacted else
-                 f"Names {shown}, an address on a malware list, in its files")
+        title = (f"Contacted {shown}, an address a malware report lists" if contacted else
+                 f"Names {shown}, an address a malware report lists, in its files")
         rule = "known_malicious_address"
         g = groups.setdefault((rule, title), Finding(rule, HIGH if contacted else MEDIUM, title, []))
         line = (f"{str(it.get('value'))[:200]} matches {key[:200]}: records {', '.join(ids[:5])}; "
@@ -751,10 +768,13 @@ def report_lines(summary: dict | None) -> list:
                  f"address(es) against the local malware lists ({s.get('mode')} index, {dated}): "
                  + (f"{s.get('matches')} finding(s) above." if s.get("matches") else "no match."))
     if s.get("truncated"):
-        lines.append("Only the first packages and addresses were checked (there were very many).")
+        from . import indicators as ind
+        lines.append(f"Not everything was checked: a collection limit was reached ({ind.MAX_PACKAGES:,} packages, "
+                     f"{ind.MAX_ADDRESSES:,} addresses, {ind.MAX_FILES:,} files, {ind.MAX_DEPTH} folder levels or "
+                     f"{ind.MAX_URLS_PER_FILE} web addresses per file).")
     if s.get("note"):
         lines.append(str(s["note"]))
-    lines += ["", f"{ATTRIBUTION}. {LIMIT_SENTENCE}", ""]
+    lines += ["", f"{attribution(s.get('mode'))}. {LIMIT_SENTENCE}", ""]
     return lines
 
 

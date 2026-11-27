@@ -29,8 +29,8 @@ FULL_HELP = ("inside and outside monitors: also catches plugins that hide what t
 QUICK_HELP = ("inside monitor only: a little faster, but a plugin that hides what it does or "
               "fakes its own report can fool it")
 FEEDS_FULL, FEEDS_LIGHT = "feeds-full", "feeds-light"
-FEEDS_FULL_HELP = ("OpenSSF Malicious Packages via OSV and Datadog's lists, with known-bad web addresses; "
-                   "downloads about 260 MB once, keeps an index of about 3 MB")
+FEEDS_FULL_HELP = ("OpenSSF Malicious Packages via OSV and Datadog's lists, with the web addresses malware "
+                   "reports list; downloads about 260 MB, keeps an index of about 3 MB")
 FEEDS_LIGHT_HELP = "Datadog's lists only, no web addresses; downloads about 1.8 MB"
 
 
