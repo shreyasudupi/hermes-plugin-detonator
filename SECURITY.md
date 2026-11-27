@@ -33,8 +33,10 @@ list, so no match does not mean safe; the lists can be wrong (a single automated
 `reported_malicious_package`, not as confirmed); and the copy lives in Detonator's data folder, where
 malware already running as you could edit it. Detonator checks the copy's format and checksums before
 every use, but those checksums are stored next to it, so they catch damage, not a determined attacker
-on your own machine. The download itself runs in a locked-down container that may only contact the
-two list hosts.
+on your own machine. The download itself runs in the same locked-down container as MCP package
+downloads (read-only, no capabilities, never host networking), but Docker does not limit where that
+container can connect: only the download script, `sandbox/feeds_build.py`, refuses any host other than
+the two list hosts, and any redirect to another host.
 
 ## Supported versions
 

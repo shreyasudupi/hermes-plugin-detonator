@@ -9,6 +9,7 @@ import io
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import zipfile
 
@@ -325,6 +326,69 @@ def test_update_refuses_a_big_shrink_and_keeps_the_previous_index(base, tmp_path
     feeds.build_from_dir(src, light=True, base=base)
     assert feeds.status(base / "feeds")["mode"] == "light"
     assert json.loads((base / "feeds.prev" / "meta.json").read_text())["counts"]["npm"] == 1000
+
+
+class _NoProxy:
+    def __enter__(self):
+        return []
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _fake_download(monkeypatch, watched):
+    """feeds.update with Docker, the proxy setup and the watched run replaced by `watched`."""
+    from engine import mcp_sources, runner
+    removed = []
+    monkeypatch.setattr(runner, "docker_problem", lambda: None)
+    monkeypatch.setattr(mcp_sources, "_ProxySetup", _NoProxy)
+    monkeypatch.setattr(mcp_sources, "python_image", lambda: "detonator-fake-image")
+    monkeypatch.setattr(runner, "_run", lambda cmd, timeout=600, **k: removed.append(cmd) or
+                        subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(runner, "_run_watched", watched)
+    return removed
+
+
+@pytest.mark.parametrize("why, words", [("full", "grew past 2048 MB"), ("freespace", "free space"),
+                                        ("deleted", "free space"), ("hidden", "could not measure")])
+def test_update_stopped_by_the_disk_watch_keeps_the_old_index(built, base, monkeypatch, why, words):
+    old = (built / "meta.json").read_text()
+    seen = {}
+
+    def watched(cmd, timeout, stop, limits, streams=None, free_watch=None):
+        seen.update(cmd=cmd, timeout=timeout, limits=limits, streams=streams, free_watch=free_watch)
+        work = limits[0][0]
+        (work / "out").mkdir()          # a half-written index must never be installed
+        stop()
+        return None, (work, limits[0][1], why)
+
+    removed = _fake_download(monkeypatch, watched)
+    with pytest.raises(feeds.FeedError, match=words):
+        feeds.update(base=base)
+    name = next(a.split("=", 1)[1] for a in seen["cmd"] if a.startswith("--name="))
+    assert name.startswith("detonator-feeds-") and ["docker", "rm", "-f", name] in removed
+    assert seen["timeout"] == feeds.UPDATE_TIMEOUT_S == 1800
+    assert seen["limits"][0][1] == feeds.UPDATE_MAX_BYTES == 2 * 1024 ** 3
+    assert seen["streams"] is not None and seen["free_watch"][0] == seen["limits"][0][0]
+    assert (built / "meta.json").read_text() == old and not (base / "feeds.prev").exists()
+    assert sorted(p.name for p in base.iterdir()) == ["feeds"]      # the work folder is gone
+
+
+def test_update_that_prints_too_much_or_times_out_keeps_the_old_index(built, base, monkeypatch):
+    old = (built / "meta.json").read_text()
+    _fake_download(monkeypatch, lambda cmd, timeout, stop, limits, streams=None, free_watch=None:
+                   (None, (streams, 1, "full")))
+    with pytest.raises(feeds.FeedError, match="printed more than 64 MB"):
+        feeds.update(base=base)
+
+    def slow(cmd, timeout, stop, limits, streams=None, free_watch=None):
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    removed = _fake_download(monkeypatch, slow)
+    with pytest.raises(feeds.FeedError, match="within 30 minutes"):
+        feeds.update(base=base)
+    assert removed and removed[0][:3] == ["docker", "rm", "-f"]
+    assert (built / "meta.json").read_text() == old
 
 
 def test_builder_refuses_oversized_members_and_redirects(tmp_path):

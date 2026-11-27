@@ -231,7 +231,8 @@ def _run(cmd, timeout=600, own_git_config=False, capture=True, **kwargs):
 # (always), files in its own throwaway package copy (MCP install runs) and what it prints. All of it
 # is deleted afterwards, but a run lasts minutes, so a run that goes past these limits is stopped.
 # The result file is capped at RESULT_MAX_BYTES, so an honest run stays far below the output limit.
-# (Downloads for MCP servers have their own limit, mcp_sources.FETCH_MAX_BYTES.)
+# (Downloads for MCP servers have their own limit, mcp_sources.FETCH_MAX_BYTES, and so does the
+# threat-feed download, feeds.UPDATE_MAX_BYTES.)
 OUT_DIR_MAX_BYTES = 256 * 1024 * 1024
 PACKAGE_GROWTH_MAX_BYTES = 512 * 1024 * 1024
 STREAMS_MAX_BYTES = 64 * 1024 * 1024     # what the run prints, kept in files instead of memory

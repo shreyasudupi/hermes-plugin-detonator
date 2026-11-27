@@ -622,9 +622,10 @@ Detonator does things a reviewer should know about:
 - **Threat-feed data (`/detonate feeds update`).** Only when you run it and say yes, never on its
   own: `docker run` of the digest-pinned `python` image from `sandbox/Dockerfile.mcp` with
   `sandbox/feeds_build.py` mounted read-only, with the same settings and proxy handling as the MCP
-  download container above (never host networking) and a 30-minute limit. It contacts only
-  `osv-vulnerabilities.storage.googleapis.com` and `raw.githubusercontent.com` (the script refuses any
-  other host, also on a redirect), downloads about 260 MB (Light: about 1.8 MB) into a temporary folder
+  download container above (never host networking), a 30-minute limit, and a stop if its temporary
+  folder grows past 2 GB. Docker does not limit where this container connects: the download script
+  contacts only `osv-vulnerabilities.storage.googleapis.com` and `raw.githubusercontent.com` and refuses
+  any other host, also on a redirect. It downloads about 260 MB (Light: about 1.8 MB) into a temporary folder
   next to the index, and deletes the downloads after building the index (about 3 MB) in
   `plugin-data/detonator/feeds/`. Nothing about your plugins, servers or skills is sent: tests only look
   names up in that local copy.

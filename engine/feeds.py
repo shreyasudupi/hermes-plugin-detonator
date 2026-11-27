@@ -8,12 +8,14 @@ Lists (both Apache-2.0):
   * OpenSSF Malicious Packages, through OSV's bulk export (osv-vulnerabilities.storage.googleapis.com)
   * Datadog Security Labs' malicious-software-packages-dataset (raw.githubusercontent.com)
 
-Disclosure (catalog rule 13): `docker run` of the pinned python image from sandbox/Dockerfile.mcp,
-with network access to those two hosts only (enforced by sandbox/feeds_build.py, which refuses any
-other host or redirect), to download the lists and build a small index (about 3 MB). It runs with the
-same lock-down as the package download container (engine/mcp_sources.py: read-only root, no
-capabilities, your user id, memory and process caps) and never gets host networking. The index is
-then checked strictly here before it replaces the old one, which is kept as `feeds.prev`.
+Disclosure (catalog rule 13): `docker run` of the pinned python image from sandbox/Dockerfile.mcp
+to download the lists and build a small index (about 3 MB). Docker does not limit where this container
+connects; the download script, sandbox/feeds_build.py, fetches only from those two hosts and refuses
+any other host or a redirect to one. It runs with the same lock-down as the package download container
+(engine/mcp_sources.py: read-only root, no capabilities, your user id, memory and process caps), never
+gets host networking, and is watched the same way: it is removed if its work folder grows past
+UPDATE_MAX_BYTES or it runs past UPDATE_TIMEOUT_S. The index is then checked strictly here before it
+replaces the old one, which is kept as `feeds.prev`.
 
 A feed problem never breaks a test: it becomes a "not checked: <reason>" note in the report.
 """
@@ -41,6 +43,10 @@ from .rules import CRITICAL, HIGH, LOW, MEDIUM, Finding
 FORMAT = 1
 STALE_DAYS = 14
 UPDATE_TIMEOUT_S = 1800
+# The download container writes into a work folder on your disk: the full lists are about 300 MB
+# of zip files (FULL_SIZE plus growth) and the index a few MB, so 2 GB leaves ample room while a
+# download that keeps growing is stopped long before it can fill the disk.
+UPDATE_MAX_BYTES = 2 * 1024 * 1024 * 1024
 FILES = ("meta.json", "packages.jsonl.gz", "addresses.json")
 MAX_META_BYTES = 64_000
 MAX_PACKAGES_BYTES = 60_000_000          # compressed; today about 3 MB
@@ -330,11 +336,11 @@ def approval_note() -> str:
 
 def update_question() -> str:
     return ("Download the public malware lists for the threat-feed check? Detonator will start a locked-down "
-            f"Docker container that contacts only {HOSTS[0]} (OpenSSF Malicious Packages via OSV) and "
-            f"{HOSTS[1]} (Datadog's malicious package lists), downloads {FULL_SIZE} for the full lists or "
-            f"{LIGHT_SIZE} for the light ones (Datadog only, no web addresses), and builds a small index on this "
-            "computer. Nothing about your plugins, servers or skills is sent: tests later only look names up in "
-            "that local copy.")
+            f"Docker container that downloads {FULL_SIZE} for the full lists or {LIGHT_SIZE} for the light ones "
+            "(Datadog only, no web addresses) and builds a small index on this computer. Its download script "
+            f"fetches only from {HOSTS[0]} (OpenSSF Malicious Packages via OSV) and {HOSTS[1]} (Datadog's "
+            "malicious package lists) and refuses any other host. Nothing about your plugins, servers or skills "
+            "is sent: tests later only look names up in that local copy.")
 
 
 # ---------------------------------------------------------------------------
@@ -382,6 +388,40 @@ def build_from_dir(src, light: bool = False, base: Path | None = None) -> dict:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _remove_container(name: str) -> None:
+    try:
+        runner._run(["docker", "rm", "-f", name], timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _run_update(cmd: list, name: str, work: Path):
+    """Run the download container the way MCP package downloads run (mcp_sources._run_fetch):
+    watched, so it is removed as soon as the work folder, what it prints or your free disk space
+    goes past its limit, or when it runs past UPDATE_TIMEOUT_S. Raises FeedError then."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="detonator-feeds-streams-") as streams:
+            proc, over = runner._run_watched(cmd, UPDATE_TIMEOUT_S, lambda: _remove_container(name),
+                                             [(work, UPDATE_MAX_BYTES)], streams=Path(streams),
+                                             free_watch=(work, UPDATE_MAX_BYTES + runner.STREAMS_MAX_BYTES
+                                                         + runner.FREE_DROP_MARGIN_BYTES))
+    except subprocess.TimeoutExpired:
+        _remove_container(name)
+        raise FeedError(f"the download did not finish within {UPDATE_TIMEOUT_S // 60} minutes")
+    if over:
+        folder, _limit, why = over
+        if folder != work:
+            raise FeedError(f"the download printed more than {runner.STREAMS_MAX_BYTES // (1024 * 1024)} MB "
+                            "of messages, so it was stopped")
+        if why in ("freespace", "deleted"):
+            raise FeedError("the free space on your disk fell by more than Detonator allows during the "
+                            "download, so it was stopped")
+        if why != "full":
+            raise FeedError("Detonator could not measure the download folder, so the download was stopped")
+        raise FeedError(f"the download grew past {UPDATE_MAX_BYTES // (1024 * 1024)} MB, so it was stopped")
+    return proc
+
+
 def update(light: bool = False, base: Path | None = None) -> dict:
     """Download the lists in the locked download container and build the index. Raises FeedError."""
     from . import mcp_sources as sources
@@ -399,13 +439,8 @@ def update(light: bool = False, base: Path | None = None) -> dict:
         try:
             with sources._ProxySetup() as proxy:
                 cmd = sources._fetch_cmd(sources.python_image(), work, argv + (["--light"] if light else []),
-                                         [*proxy, "-v", f"{_builder_path()}:/opt/feeds_build.py:ro"])
-                cmd.insert(3, f"--name={name}")
-                try:
-                    proc = runner._run(cmd, timeout=UPDATE_TIMEOUT_S)
-                except subprocess.TimeoutExpired:
-                    runner._run(["docker", "rm", "-f", name], timeout=30)
-                    raise FeedError(f"the download did not finish within {UPDATE_TIMEOUT_S // 60} minutes")
+                                         [*proxy, "-v", f"{_builder_path()}:/opt/feeds_build.py:ro"], name)
+                proc = _run_update(cmd, name, work)
         except sources.SourceError as exc:
             raise FeedError(str(exc))
         if proc.returncode != 0:
