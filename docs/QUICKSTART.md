@@ -165,6 +165,21 @@ or a folder (`/detonate-skill <folder>`) or a skill on GitHub at an exact commit
 nothing, or **Run full test** to also run its scripts and the commands it tells the agent to run,
 inside the sandbox. See the [README](../README.md#test-a-skill).
 
+## 9. Add the malware lists (optional)
+
+Detonator can also look up the packages and web addresses it finds in a plugin, server or skill in
+public malware lists. The lookup is offline, so it needs a local copy first:
+
+```
+/detonate feeds update
+```
+
+It asks first and names the two sites it downloads from. Pick **Full** (about 260 MB download, the
+best check) or **Light** (about 1.8 MB, Datadog's package names and versions only, no web addresses).
+After that, the report of every single test has a "Threat-feed check" section. `/detonate feeds` shows how old the data is; run the update again when it
+says the data is old. Nothing is ever downloaded without you asking. See the
+[README](../README.md#threat-feed-check).
+
 ## Next
 
 - What every finding means: [docs/RULES.md](RULES.md)

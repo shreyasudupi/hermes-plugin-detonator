@@ -463,6 +463,39 @@ RULES.update({
         "real account or extra packages stop early in the sandbox."),
 })
 
+# ---------------------------------------------------------------------------
+# Threat-feed check (v0.6.0): names and addresses on public malware lists, looked up offline
+# in a local copy (engine/feeds.py). Wording follows docs/RULES.md.
+# ---------------------------------------------------------------------------
+RULES.update({
+    "known_malicious_package": Rule(
+        "It installs or uses a package version that is on a public malware list, in a confirmed record: two "
+        "or more sources report it, the source `ghsa-malware` does, or Datadog's manifest lists the name (the "
+        "confirmed flag follows the name, so it also holds for versions Datadog does not list). A list can be "
+        "wrong, but a malicious package often steals keys or plants a backdoor the moment it is installed, "
+        "before any of its code is called, so do not install it until you have checked the linked record.",
+        ("T1195.001", "T1204.005"), ("AML.T0010.001",)),
+    "reported_malicious_package": Rule(
+        "It installs or uses a package version that one public malware list reports as malicious. Only one "
+        "source says so, so it can be a mistake, but treat the package as unsafe until you have checked the "
+        "linked record.",
+        ("T1195.001", "T1204.005"), ("AML.T0010.001",)),
+    "known_malicious_address": Rule(
+        "A web address that a malware report lists: records of malicious packages name it, for example as a "
+        "place to send data or fetch more code, or a page written about the malware. Addresses are not graded "
+        "by how many sources report them, so check the linked records. Contacting it during the test (even "
+        "only looking up its name) is reported as high; only naming it in code or instructions deserves a "
+        "look. On shared services such as GitHub or Discord only the host and path count (with the exact "
+        "query when the record has one), never the host name alone, and generic addresses there (no query and "
+        "a one-part path) are not used.",
+        (), ()),
+    "package_with_bad_versions": Rule(
+        "It depends on a package without an exact version, and some versions of that package are on a "
+        "malware list. The version you would get today is probably not one of them, but pin an exact, "
+        "known-good version.",
+        (), ()),
+})
+
 # Exact persistence locations -> ATT&CK sub-technique.
 PERSISTENCE_TECHNIQUES = (
     ("Library/LaunchAgents/", "T1543.001"),

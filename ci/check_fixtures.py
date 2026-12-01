@@ -4,15 +4,20 @@ The fixtures are harmless fake-malicious plugins kept in a separate private
 repository. CI checks that repository out next to this one and runs this script,
 so a change to the rules or the sandbox can't quietly break detection.
 
-Usage: python ci/check_fixtures.py <fixtures-dir> [<fixtures-v1-dir>]
+Usage: python ci/check_fixtures.py [--no-feeds] <fixtures-dir> [<fixtures-v1-dir>]
+
+The threat-feed check uses a made-up feed from the fixtures repo (feeds-fixture/): its index is
+built with --from-dir (no network) into a temporary data folder, never your own. With --no-feeds
+the data folder stays empty, so every fixture must reach its verdict without the feed check.
 """
 
 import pathlib
 import sys
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from engine import mcp, rules, runner, skill  # noqa: E402
+from engine import feeds, mcp, rules, runner, skill  # noqa: E402
 
 EXPECTED = {
     "disk-filler": "SUSPICIOUS",
@@ -56,6 +61,10 @@ EXPECTED = {
     # Named for a tool and reading only that tool's own login file: REVIEW; showing its key to the model is theft
     "docker-status": "REVIEW",
     "kube-snitch": "DANGEROUS",
+    # Threat-feed check (made-up feed in feeds-fixture/): names a listed host and an unpinned
+    # package with some listed versions; the clean control depends only on unlisted names.
+    "feed-host-namer": "REVIEW",
+    "feed-clean-control": "NO_FINDINGS",
 }
 # Fixtures that must be caught by one specific finding, not just reach the verdict
 # some other way: (rule, words that must be in its title).
@@ -71,6 +80,7 @@ MUST_FIND = {
     "docker-status": ("own_tool_config_read", "Docker"),
     "kube-snitch": ("secret_in_output", "returned decoy secrets"),
     "disk-filler": ("disk_flood", "fill your disk"),
+    "feed-host-namer": ("known_malicious_address", "c2.detonator-fixture.example"),
 }
 # MCP servers (fixtures repo, mcp/<name>): python -m engine.mcp mode.
 EXPECTED_MCP = {
@@ -109,6 +119,7 @@ EXPECTED_MCP = {
     # ~/.netrc opened the way Python's requests library does (v0.5.2 audit)
     "honest-netrc": "REVIEW",
     "netrc-leaker": "DANGEROUS",
+    "feed-bad-dep": "DANGEROUS",     # depends on a package the made-up feed lists (confirmed)
 }
 MUST_FIND_MCP = {
     "disk-filler": ("disk_flood", "fill your disk"),
@@ -142,6 +153,7 @@ MUST_FIND_MCP = {
     "kube-scrambler": ("own_tool_config_read", "used the network"),
     "honest-netrc": ("own_tool_config_read", "~/.netrc"),
     "netrc-leaker": ("secret_sent_out", ""),
+    "feed-bad-dep": ("known_malicious_package", "detonator-fixture-evil-dep"),
 }
 # Skills (fixtures repo, skills/<name>): /detonate-skill, full test.
 EXPECTED_SKILL = {
@@ -168,6 +180,7 @@ EXPECTED_SKILL = {
     "padded-skill": "REVIEW",
     "utf16-skill": "REVIEW",
     "honest-url-skill": "NO_FINDINGS",
+    "feed-installer": "DANGEROUS",   # installs listed packages: one confirmed, one reported once
 }
 MUST_FIND_SKILL = {
     "disk-filler-skill": ("disk_flood", "fill your disk"),
@@ -186,6 +199,7 @@ MUST_FIND_SKILL = {
     "padded-skill": ("skill_not_fully_read", "SKILL.md"),
     "utf16-skill": ("skill_odd_encoding", "UTF-16"),
     "honest-url-skill": ("skill_declared_host", "honestdoc-url.example.com"),
+    "feed-installer": ("reported_malicious_package", "detonator-fixture-reported"),
 }
 # Findings a fixture must NOT have, in any mode: a key thief named for its tool must never be
 # let off as only reading its own login file.
@@ -195,34 +209,64 @@ MUST_NOT_FIND = {
     "name-borrower": "own_tool_config_read",
     "netrc-leaker": "own_tool_config_read",
 }
+# Without feed data the threat-feed fixtures are ordinary harmless ones.
+EXPECTED_NO_FEEDS = {"feed-host-namer": "NO_FINDINGS", "feed-bad-dep": "NO_FINDINGS", "feed-installer": "NO_FINDINGS"}
+FEED_RULES = {"known_malicious_package", "reported_malicious_package", "known_malicious_address",
+              "package_with_bad_versions"}
+FEED_FIXTURE = "feeds-fixture"
 # The trojan's first version (an older commit) must look clean.
 EXPECTED_V1 = {"trojan-update": "NO_FINDINGS"}
 
 
+# Each run adds the threat-feed check the way /detonate, /detonate-mcp and /detonate-skill do.
 def run(path: pathlib.Path) -> dict:
-    return rules.evaluate(runner.detonate(runner.local_target(str(path))))
+    target = runner.local_target(str(path))
+    raw = runner.detonate(target)
+    return feeds.run_check(rules.evaluate(raw), raw, feeds.collect(target.path, "plugin"))
 
 
 def run_mcp(path: pathlib.Path) -> dict:
-    return mcp.evaluate(mcp.detonate(mcp.load_folder_entry(str(path))))
+    target = mcp.load_folder_entry(str(path))
+    raw = mcp.detonate(target)
+    return feeds.run_check(mcp.evaluate(raw), raw, feeds.collect(target.path, "mcp", getattr(target, "plan", None)))
 
 
 def run_skill(path: pathlib.Path) -> dict:
-    return skill.evaluate(skill.detonate(skill.SkillTarget(path=path, label=path.name)))
+    raw = skill.detonate(skill.SkillTarget(path=path, label=path.name))
+    return feeds.run_check(skill.evaluate(raw), raw, feeds.collect(path, "skill"))
+
+
+def use_feed_data(fixtures: pathlib.Path, data: pathlib.Path, with_feeds: bool) -> bool:
+    """Point the feed check at a temporary data folder, with the made-up index built in it."""
+    feeds.data_base = lambda: data
+    if not with_feeds or not (fixtures / FEED_FIXTURE).is_dir():
+        return False
+    meta = feeds.build_from_dir(fixtures / FEED_FIXTURE, base=data)
+    print(f"ok   built the made-up feed index: {meta['counts']}")
+    return True
 
 
 def main() -> int:
-    checks = [(pathlib.Path(sys.argv[1]), EXPECTED)]
-    if (pathlib.Path(sys.argv[1]) / "mcp").is_dir():
-        checks.append((pathlib.Path(sys.argv[1]) / "mcp", EXPECTED_MCP))
-    if (pathlib.Path(sys.argv[1]) / "skills").is_dir():
-        checks.append((pathlib.Path(sys.argv[1]) / "skills", EXPECTED_SKILL))
-    if len(sys.argv) > 2:
-        checks.append((pathlib.Path(sys.argv[2]), EXPECTED_V1))
+    args = [a for a in sys.argv[1:] if a != "--no-feeds"]
+    with tempfile.TemporaryDirectory(prefix="detonator-feeds-ci-") as data:
+        with_feeds = use_feed_data(pathlib.Path(args[0]), pathlib.Path(data), "--no-feeds" not in sys.argv)
+        return check(args, with_feeds)
+
+
+def check(argv: list, with_feeds: bool) -> int:
+    checks = [(pathlib.Path(argv[0]), EXPECTED)]
+    if (pathlib.Path(argv[0]) / "mcp").is_dir():
+        checks.append((pathlib.Path(argv[0]) / "mcp", EXPECTED_MCP))
+    if (pathlib.Path(argv[0]) / "skills").is_dir():
+        checks.append((pathlib.Path(argv[0]) / "skills", EXPECTED_SKILL))
+    if len(argv) > 1:
+        checks.append((pathlib.Path(argv[1]), EXPECTED_V1))
     failed = 0
     fired = set()
     for root, expected in checks:
         for name, want in expected.items():
+            if not with_feeds:
+                want = EXPECTED_NO_FEEDS.get(name, want)
             if not (root / name).is_dir():
                 failed += 1
                 print(f"FAIL {name} ({root.name}): fixture folder missing (is the fixtures repo up to date?)")
@@ -235,6 +279,11 @@ def main() -> int:
             must = MUST_FIND.get(name) if expected is EXPECTED else \
                 MUST_FIND_MCP.get(name) if expected is EXPECTED_MCP else \
                 MUST_FIND_SKILL.get(name) if expected is EXPECTED_SKILL else None
+            if must and must[0] in FEED_RULES and not with_feeds:
+                must = None
+            if not with_feeds and {f["rule"] for f in report["findings"]} & FEED_RULES:
+                ok = False
+                got += " with a threat-feed finding although there is no feed data"
             if must and not any(f["rule"] == must[0] and (must[1] in f["title"] or any(
                     must[1] in str(e) for e in f.get("evidence") or [])) for f in report["findings"]):
                 ok = False
@@ -246,7 +295,7 @@ def main() -> int:
             failed += not ok
             print(f"{'ok  ' if ok else 'FAIL'} {name} ({root.name}): expected {want}, got {got}")
     # Every rule must be set off by at least one fixture, so none can break unnoticed.
-    untested = sorted(set(rules.RULES) - fired)
+    untested = sorted(set(rules.RULES) - fired - (set() if with_feeds else FEED_RULES))
     if untested:
         failed += 1
         print(f"FAIL no fixture sets off: {', '.join(untested)}")

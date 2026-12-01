@@ -33,6 +33,7 @@ USAGE = (
     "   or: /detonate update <installed-name>     (your installed copy vs. what an update would install)\n"
     "   or: /detonate <owner/repo> <40-char-sha> [<newer-sha>] [subdir]   (exact commits)\n"
     "   or: /detonate check                       (is Docker ready? runs nothing)\n"
+    "   or: /detonate feeds [update [light]]      (offline malware lists for the threat-feed check)\n"
     "MCP servers: /detonate-mcp <server-name | folder>"
 )
 

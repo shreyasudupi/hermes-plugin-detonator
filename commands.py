@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 if __package__:
-    from .engine import diff, mcp, report, rules, runner, skill, targets
+    from .engine import diff, feeds, mcp, report, rules, runner, skill, targets
 
 USAGE = targets.USAGE if __package__ else ""
 APPROVE, QUICK, CANCEL = "run", "run-quick", "cancel"
@@ -28,6 +28,10 @@ FULL_HELP = ("inside and outside monitors: also catches plugins that hide what t
              "a clean result; takes a second or two longer")
 QUICK_HELP = ("inside monitor only: a little faster, but a plugin that hides what it does or "
               "fakes its own report can fool it")
+FEEDS_FULL, FEEDS_LIGHT = "feeds-full", "feeds-light"
+FEEDS_FULL_HELP = ("OpenSSF Malicious Packages via OSV and Datadog's lists, with the web addresses malware "
+                   "reports list; downloads about 260 MB, keeps an index of about 3 MB")
+FEEDS_LIGHT_HELP = "Datadog's lists only, no web addresses; downloads about 1.8 MB"
 
 
 def parse_target(raw: str):
@@ -50,6 +54,7 @@ def approval_question(repo: str, sha, subdir: str | None, source: str = "") -> s
             + (" (looking up the newest one first)" if None in sha else "")
             + " and run each plugin version inside its own disposable Docker container with fake "
             "secrets and no real network. Your real Hermes home and keys are never mounted."
+            + _feeds_note()
         )
     where = repo + (f"@{sha[:12]}" if sha else "") + folder
     if sha is None:
@@ -62,7 +67,16 @@ def approval_question(repo: str, sha, subdir: str | None, source: str = "") -> s
         + "git-fetch that exact commit and run the plugin's code "
         "inside a disposable Docker container with fake secrets and no real network. "
         "Your real Hermes home and keys are never mounted."
+        + _feeds_note()
     )
+
+
+def _feeds_note() -> str:
+    """One sentence when the threat-feed data is missing or old; '' otherwise. Never raises."""
+    try:
+        return feeds.approval_note()
+    except Exception:
+        return ""
 
 
 def resolve(repo: str, sha):
@@ -96,7 +110,8 @@ def run_detonation(repo: str, sha: str, subdir: str | None, with_raw: bool = Fal
     with tempfile.TemporaryDirectory(prefix="detonator-src-") as work:
         target = runner.fetch_github(repo, sha, Path(work), subdir)
         raw = runner.detonate(target, outside=outside)
-    evaluation = rules.evaluate(raw)
+        found = feeds.collect(target.path, "plugin")    # while the fetched code is still here
+    evaluation = feeds.run_check(rules.evaluate(raw), raw, found)
     markdown = report.render(target.label, evaluation, raw)
     path = _report_path(repo, sha[:12], subdir)
     path.write_text(markdown, encoding="utf-8")
@@ -116,6 +131,7 @@ def _write_summary_json(path: Path, repo: str, sha: str, subdir: str | None, eva
             "test_mode": report.test_mode(evaluation.get("outside")),
             "not_checked": None if (evaluation.get("outside") or {}).get("ran") else report.NOT_CHECKED,
             "findings": evaluation.get("findings") or [],
+            "feeds": evaluation.get("feeds"),
             "report_path": str(path),
         }, default=str), encoding="utf-8")
     except Exception:
@@ -144,6 +160,9 @@ def summary(evaluation: dict, path: Path, commit: str | None = None) -> str:
         lines.append(f"Tested commit: {commit}")
     if not (evaluation.get("outside") or {}).get("ran"):
         lines.append(report.NOT_CHECKED)
+    feed_line = feeds.summary_line(evaluation.get("feeds"))
+    if feed_line:
+        lines.append(feed_line)
     for f in (evaluation.get("findings") or [])[:6]:
         ids = ", ".join((f.get("attack") or []) + (f.get("atlas") or []))
         lines.append(f"- [{f['severity']}] {f['title']}" + (f" ({ids})" if ids else ""))
@@ -165,9 +184,13 @@ def make_slash_handler(ctx):
         if (raw_args or "").strip().lower() in ("check", "doctor"):
             # Read-only: `docker info` and `docker image inspect`. Runs no plugin code.
             try:
-                return runner.docker_check()
+                text = runner.docker_check()
             except Exception as exc:  # never crash the session
-                return f"Detonator could not check Docker: {type(exc).__name__}: {exc}"
+                text = f"Detonator could not check Docker: {type(exc).__name__}: {exc}"
+            return text + "\n" + _feeds_status()
+        words = (raw_args or "").strip().lower().split()
+        if words[:1] == ["feeds"]:
+            return feeds_command(ctx, words[1:])
         try:
             plan = targets.parse(raw_args)
         except ValueError as exc:
@@ -215,6 +238,7 @@ def mcp_approval_question(spec: str) -> str:
         "locked-down container with install scripts off, then start the server inside a disposable Docker "
         "container with fake secrets and no real network, acting as Hermes: it lists the tools, calls each "
         "one with test input, and watches what the server does. Your real keys are never given to it."
+        + _feeds_note()
     )
 
 
@@ -232,7 +256,8 @@ def run_mcp_detonation(spec: str, outside: bool | None = None) -> str:
     target, work = _mcp_target(spec)
     try:
         raw = mcp.detonate(target, outside=outside)
-        evaluation = mcp.evaluate(raw)
+        found = feeds.collect(getattr(target, "path", None), "mcp", getattr(target, "plan", None))
+        evaluation = feeds.run_check(mcp.evaluate(raw), raw, found)
         markdown = mcp.render(target.label, evaluation, raw)
         tag = re.sub(r"[^A-Za-z0-9_.-]", "_", target.label)[:60]
         path = reports_dir() / f"{time.strftime('%Y%m%d-%H%M%S')}-mcp-{tag}.md"
@@ -336,6 +361,7 @@ def skill_approval_question(spec: str) -> str:
         "Hermes would, and run its scripts and the shell commands its instructions tell the agent to run, "
         "each on its own, while a tracer and a fake internet watch from outside. Your real keys and files are "
         "never given to it."
+        + _feeds_note()
     )
 
 
@@ -344,7 +370,8 @@ def run_skill_detonation(spec: str, text_only: bool = False):
     try:
         target = skill.resolve(spec, Path(work))
         raw = skill.detonate(target, text_only=text_only)
-        evaluation = skill.evaluate(raw)
+        found = feeds.collect(target.path, "skill")
+        evaluation = feeds.run_check(skill.evaluate(raw), raw, found)
         markdown = skill.render(target.label, evaluation, raw)
         tag = re.sub(r"[^A-Za-z0-9_.-]", "_", target.label)[-60:]
         path = reports_dir() / f"{time.strftime('%Y%m%d-%H%M%S')}-skill-{tag}.md"
@@ -434,7 +461,8 @@ def skill_cli_handler(args) -> int:
 
 def setup_cli(subparser):
     subparser.add_argument("repo", metavar="target",
-                           help="a catalog name, GitHub owner/name or link, or `update <installed-name>`")
+                           help="a catalog name, GitHub owner/name or link, `update <installed-name>`, or "
+                                "`feeds [update]` (offline malware lists for the threat-feed check)")
     subparser.add_argument("sha", nargs="?", default=None,
                            help="optional full 40-character commit SHA (default: what the catalog pins, "
                                 "or the newest commit); after `update`, the installed plugin's name")
@@ -443,10 +471,14 @@ def setup_cli(subparser):
                            help="also run this newer commit and report what changed")
     subparser.add_argument("--quick", action="store_true",
                            help="quick test: " + QUICK_HELP + " (default is the full test: " + FULL_HELP + ")")
+    subparser.add_argument("--light", action="store_true",
+                           help="with `feeds update`: download only the small Datadog lists (" + FEEDS_LIGHT_HELP + ")")
 
 
 def cli_handler(args) -> int:
     parts = [args.repo] + ([args.sha] if getattr(args, "sha", None) else []) + ([args.compare_to] if getattr(args, "compare_to", None) else [])
+    if str(args.repo).lower() == "feeds":
+        return feeds_cli(args)
     raw = " ".join(shlex.quote(x) for x in parts + ([args.subdir] if args.subdir else []))
     try:
         plan = targets.parse(raw)
@@ -486,3 +518,76 @@ def cli_handler(args) -> int:
     print(markdown)
     print(f"\nTested commit: {sha}\nSaved to {path}")
     return {"DANGEROUS": 3, "SUSPICIOUS": 3, "ERROR": 2}.get(evaluation["verdict"], 0)
+
+
+# --------------------------------------------------------------------------------------
+# Threat-feed data: /detonate feeds [update [light]]
+# --------------------------------------------------------------------------------------
+FEEDS_USAGE = ("Usage: /detonate feeds                (what malware-list data is on this computer; changes nothing)\n"
+               "   or: /detonate feeds update         (download the lists; asks first)\n"
+               "   or: /detonate feeds update light   (only the small Datadog lists; asks first)")
+
+
+def _feeds_status() -> str:
+    try:
+        return feeds.status_text()
+    except Exception as exc:  # never crash the session
+        return f"Threat-feed data: could not be read ({type(exc).__name__})."
+
+
+def _feeds_update(light: bool) -> str:
+    try:
+        feeds.update(light=light)
+    except feeds.FeedError as exc:
+        return f"Detonator could not update the malware lists: {exc}. The data you had is unchanged."
+    except Exception as exc:  # never crash the session
+        return (f"Detonator failed unexpectedly while updating the malware lists: {type(exc).__name__}: {exc}. "
+                "The data you had is unchanged.")
+    return "Updated. " + _feeds_status()
+
+
+def feeds_command(ctx, words: list) -> str:
+    """/detonate feeds: status (read-only), or update after an explicit yes. Never downloads on its own."""
+    if not words:
+        return _feeds_status()
+    if words[0] != "update" or len(words) > 2 or (len(words) == 2 and words[1] not in ("light", "full")):
+        return FEEDS_USAGE
+    light = words[1:] == ["light"]
+    options = [{"value": FEEDS_FULL, "label": "Full", "description": FEEDS_FULL_HELP},
+               {"value": FEEDS_LIGHT, "label": "Light", "description": FEEDS_LIGHT_HELP}]
+    if light:
+        options.reverse()
+    choice = ctx.ask_choice(feeds.update_question(), options + [{"value": CANCEL, "label": "Cancel"}])
+    if choice not in (FEEDS_FULL, FEEDS_LIGHT):
+        return ("Not downloaded: Detonator needs your explicit approval, and none was given "
+                "(cancelled, timed out, or no one could be asked).")
+    return _feeds_update(choice == FEEDS_LIGHT)
+
+
+def feeds_cli(args) -> int:
+    """`hermes detonate feeds [update] [--light]`."""
+    action = (getattr(args, "sha", None) or "").lower()
+    light = bool(getattr(args, "light", False))
+    if not action:
+        print(_feeds_status())
+        return 0
+    if action != "update" or getattr(args, "subdir", None) or getattr(args, "compare_to", None):
+        print(FEEDS_USAGE.replace("/detonate", "hermes detonate").replace("update light", "update --light"),
+              file=sys.stderr)
+        return 2
+    if not sys.stdin.isatty():
+        print("Refusing to run: Detonator needs an interactive yes from you, and stdin is not a terminal.",
+              file=sys.stderr)
+        return 2
+    print(feeds.update_question())
+    print(("Light: " + FEEDS_LIGHT_HELP) if light else ("Full: " + FEEDS_FULL_HELP + ". Add --light for the light lists."))
+    try:
+        answer = input("Type 'yes' to download: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer not in ("yes", "y"):
+        print("Cancelled.")
+        return 1
+    text = _feeds_update(light)
+    print(text)
+    return 0 if text.startswith("Updated.") else 2

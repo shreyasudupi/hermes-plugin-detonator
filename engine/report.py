@@ -160,6 +160,9 @@ def render(label: str, evaluation: dict, raw: dict | None = None) -> str:
         ]
     summary = evaluation.get("outside")
     lines += outside_lines(summary)
+    if evaluation.get("feeds"):
+        from .feeds import report_lines
+        lines += report_lines(evaluation.get("feeds"))
     ran = bool((summary or {}).get("ran"))
     lines += [
         "## How it was tested",

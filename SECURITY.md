@@ -27,6 +27,19 @@ kernel bug could let tested code out; Docker Desktop on macOS and Windows adds a
 Skills are tested the same way: their text is only read on your computer, and their commands run
 only in the sandbox.
 
+The threat-feed check compares names and addresses with a local copy of public malware lists
+(OpenSSF Malicious Packages via OSV, Datadog Security Labs). Its limits: brand-new malware is in no
+list, so no match does not mean safe; the lists can be wrong (for packages, a record only one source
+reports is shown as `reported_malicious_package`, not as confirmed; addresses are not graded that way,
+so an address one report lists counts the same as one many list); and the copy lives in Detonator's data folder, where
+malware already running as you could edit it. Detonator checks the copy's format and checksums before
+every use, but those checksums are stored next to it, so they catch damage, not a determined attacker
+on your own machine. The download itself runs in the same locked-down container as MCP package
+downloads (read-only, no capabilities, never host networking), but Docker does not limit where that
+container can connect: only the download script, `sandbox/feeds_build.py`, refuses any host other than
+the two list hosts, and any redirect to another host. With a proxy configured, it connects through that
+proxy.
+
 ## Supported versions
 
 Only the latest release gets fixes.
